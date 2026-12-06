@@ -8,7 +8,8 @@ import sharp from "sharp";
 import { getDb } from "@/db";
 import { KET_LAYOUT } from "@/content/checks";
 import { documentCrops, renderCrop } from "@/content/crops";
-import { insertTestDocument, type PageAsset } from "@/content/repository";
+import { insertTestDocument, loadTest, setPaperStatus, type PageAsset } from "@/content/repository";
+import { createStudent } from "@/attempts/students";
 import { TestDocument, type TestDocumentInput } from "@/schema/content";
 import { assetsDir, writeAsset } from "@/storage/assets";
 
@@ -68,4 +69,62 @@ for (const c of documentCrops(doc)) await renderCrop(doc.slug, pages, c);
 const db = await getDb();
 const id = await insertTestDocument(db, doc, pages);
 console.log(`seeded test ${id} into ${process.env.PGLITE_DIR} (assets: ${assetsDir()})`);
+
+// A published test for the student flow: confirmed answers, mixed item types.
+const studentDoc = TestDocument.parse({
+  slug: "e2e-student",
+  title: "E2E Student Test",
+  source: { file: "student.pdf", pageCount: 1 },
+  papers: [
+    {
+      kind: "reading_writing",
+      durationMin: 30,
+      parts: [
+        {
+          number: 1,
+          instructions: "For each question, choose the correct answer.",
+          sourcePages: [1],
+          items: [1, 2, 3].map((n) => ({
+            number: n,
+            prompt: {
+              type: "mcq",
+              stem: `Which fruit is yellow? (${n})`,
+              image: n === 1 ? { page: 1, x: 0.1, y: 0.1, w: 0.3, h: 0.2 } : null,
+              imageText: n === 1 ? "A picture" : null,
+              options: [{ key: "A", text: "apple" }, { key: "B", text: "banana" }, { key: "C", text: "cherry" }],
+            },
+            answer: { kind: "choice", correct: "B" },
+            answerSource: "admin",
+            explanation: n === 1 ? "Bananas are yellow." : null,
+          })),
+        },
+        {
+          number: 2,
+          instructions: "Choose the correct word for each gap.",
+          sourcePages: [1],
+          stimulus: { kind: "text", title: "My Day", body: "I {{4}} up at seven and {{5}} breakfast." },
+          items: [
+            { number: 4, prompt: { type: "cloze_select", options: [{ key: "A", text: "get" }, { key: "B", text: "go" }, { key: "C", text: "make" }] }, answer: { kind: "choice", correct: "A" }, answerSource: "admin" },
+            { number: 5, prompt: { type: "cloze_text" }, answer: { kind: "text", accepted: ["eat", "have"], format: "word" }, answerSource: "admin" },
+          ],
+        },
+        {
+          number: 3,
+          instructions: "Write an email.",
+          sourcePages: [1],
+          items: [{ number: 6, points: 0, prompt: { type: "writing", task: "Write to your friend. Write **25 words** or more.", minWords: 25 } }],
+        },
+      ],
+    },
+  ],
+});
+const studentPages: PageAsset[] = [];
+const png = await sharp({ create: { width: 600, height: 800, channels: 3, background: "#fee" } }).png().toBuffer();
+studentPages.push({ page: 1, path: await writeAsset(`tests/${studentDoc.slug}/pages/p1.png`, png), width: 600, height: 800 });
+for (const c of documentCrops(studentDoc)) await renderCrop(studentDoc.slug, studentPages, c);
+const studentTestId = await insertTestDocument(db, studentDoc, studentPages);
+const studentTest = (await loadTest(db, studentTestId))!;
+await setPaperStatus(db, studentTest.papers[0].id, "published");
+await createStudent(db, { username: "e2e-student", displayName: "小明", password: "student-pass" });
+console.log(`seeded published test ${studentTestId} and student e2e-student`);
 process.exit(0);

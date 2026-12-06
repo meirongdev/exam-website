@@ -31,7 +31,9 @@
 - 语言：TypeScript（strict 模式）
 - 全栈：Next.js（App Router）+ React；判分在服务端进行
 - 数据库：PostgreSQL + Drizzle ORM（`src/db/`，迁移在 `drizzle/`）；本地开发和测试用 PGlite（`.data/pglite`，单进程：运行 `pnpm ingest` 前先停掉 `pnpm dev`）
-- 资源：图片/音频放本地磁盘卷（`ASSETS_DIR`，默认 `.data/assets`），只通过 `/api/assets/*` 鉴权后返回
+- 资源：图片/音频放本地磁盘卷（`ASSETS_DIR`，默认 `.data/assets`），只通过 `/api/assets/*` 鉴权后返回；学生只能读取已发布试卷的裁剪图与音频，整页扫描仅管理员可见
+- 账号：管理员单账号（`ADMIN_PASSWORD`）；学生账号由管理员在 `/admin/students` 创建；会话为 `AUTH_SECRET` 签名的 cookie（`src/auth/`）
+- 作答逻辑：`src/attempts/`（开始、自动保存、练习检查、交卷、错题重做），服务端判分；发给学生的题目只能经过 `src/attempts/view.ts`（去掉答案）
 - 部署：homelab k3s，复用集群已有基础设施（PostgreSQL、Longhorn/NFS、cert-manager、Cloudflare Tunnel、registry、GitOps）；只维护 `deploy/k8s/` 下的应用清单，详见 `docs/system-design.md` §6.1
 - 镜像必须构建 `linux/amd64` + `linux/arm64` 多架构版本（集群节点混合架构）；新增原生依赖时确认两种架构都可用
 - 样式：Tailwind CSS
@@ -132,6 +134,7 @@ pnpm db:migrate    # 对 DATABASE_URL 执行迁移（生产 initContainer）
 - 不要提交真实学生数据或受版权保护的内容（`materials/` 下除 README 外的一切、`.data/`）；测试使用自制合成数据（见 `tests/e2e/seed.ts`）。
 - 构建产物不得包含 `.data/` 或 `materials/`（`next.config.ts` 的 `outputFileTracingExcludes` 已排除，文件系统调用带 `turbopackIgnore`）；改动存储相关代码后检查 `.next/standalone`。
 - Next.js 16 启用了 Cache Components：读取 cookies/数据库的组件必须放在 `<Suspense>` 内；读当前时间前先 `await io()`。
+- Next.js 16 会把最近访问的页面隐藏保留在 DOM 中：单选框 `name` 必须全局唯一（含作答 id 或用 `useId()`）；端到端测试的定位器要加 `:visible`。
 - 代码中的标识符使用英文；面向用户的文案使用中文，集中管理便于以后国际化。
 - 提交信息使用简洁的英文或中文，说明“为什么”而不只是“改了什么”。
 

@@ -16,6 +16,7 @@ import {
   updatePart,
 } from "@/content/repository";
 import { getDb } from "@/db";
+import { createStudent, DuplicateUsernameError, setStudentDisabled, setStudentPassword } from "@/attempts/students";
 import { AnswerKey, ItemPrompt, PartExample, Stimulus } from "@/schema/content";
 
 export type ActionResult = { ok: true; message?: string } | { ok: false; error: string };
@@ -136,4 +137,43 @@ export async function unpublishPaper(paperId: number): Promise<ActionResult> {
   await setPaperStatus(db, paperId, "draft");
   refresh();
   return { ok: true, message: "已取消发布" };
+}
+
+// ---------------------------------------------------------------------------
+// Student accounts
+// ---------------------------------------------------------------------------
+
+export async function createStudentAction(_prev: ActionResult | null, form: FormData): Promise<ActionResult> {
+  await requireAdmin();
+  try {
+    await createStudent(await getDb(), {
+      username: String(form.get("username") ?? ""),
+      displayName: String(form.get("displayName") ?? ""),
+      password: String(form.get("password") ?? ""),
+    });
+    refresh();
+    return { ok: true, message: "已创建" };
+  } catch (e) {
+    if (e instanceof DuplicateUsernameError) return { ok: false, error: e.message };
+    if (e instanceof z.ZodError) return { ok: false, error: e.issues.map((i) => i.message).join("；") };
+    return { ok: false, error: errorMessage(e) };
+  }
+}
+
+export async function resetStudentPasswordAction(studentId: number, password: string): Promise<ActionResult> {
+  await requireAdmin();
+  try {
+    await setStudentPassword(await getDb(), studentId, password);
+    return { ok: true, message: "密码已重置" };
+  } catch (e) {
+    if (e instanceof z.ZodError) return { ok: false, error: e.issues.map((i) => i.message).join("；") };
+    return { ok: false, error: errorMessage(e) };
+  }
+}
+
+export async function setStudentDisabledAction(studentId: number, disabled: boolean): Promise<ActionResult> {
+  await requireAdmin();
+  await setStudentDisabled(await getDb(), studentId, disabled);
+  refresh();
+  return { ok: true, message: disabled ? "已停用" : "已启用" };
 }

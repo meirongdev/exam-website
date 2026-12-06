@@ -2,6 +2,7 @@ import { defineConfig, devices } from "@playwright/test";
 
 const PORT = 3200;
 export const E2E_PASSWORD = "e2e-admin-password";
+export const E2E_STUDENT = { username: "e2e-student", password: "student-pass" };
 
 export default defineConfig({
   testDir: "tests/e2e",

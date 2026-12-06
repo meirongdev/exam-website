@@ -218,15 +218,14 @@ Item(id, partId, number, itemType, prompt JSONB, answerKey JSONB,
 Asset(id, kind: page|image|audio|pdf, url, testId, meta JSONB)
 SpeakingMaterial(id, testId, scriptAssetId, visualsAssetId)   -- 只读展示
 
-User(id, role: teacher|student, name, ...)
+Student(id, username, displayName, passwordHash, disabled)   -- M2 已实现；管理员为单账号（ADMIN_PASSWORD）
 Class(id, teacherId, name, joinCode)
 Enrollment(classId, studentId)
 Assignment(id, classId, testId|paperId|partIds[], mode: exam|practice, dueAt?)
 
-Attempt(id, studentId, paperId, mode, scope JSONB, startedAt, submittedAt,
-        autoScore, maxAutoScore, status: in_progress|submitted|graded)
-Response(attemptId, itemId, value JSONB, flagged, updatedAt,
-         isCorrect?, score?, gradedBy: auto|teacher, feedback?)
+Attempt(id, studentId, paperId, mode, itemIds JSONB, retryOf?, startedAt, deadlineAt?,
+        submittedAt?, score?, maxScore?)                         -- M2 已实现
+Response(attemptId, itemId, value, flagged, checked, status?, score?, updatedAt)   -- M2 已实现；写作批改字段在 M3 增加
 ```
 
 `answerKey` 示例：
@@ -270,9 +269,9 @@ Response(attemptId, itemId, value JSONB, flagged, updatedAt,
 | 阶段 | 内容 | 验收 |
 |---|---|---|
 | M1 ✅ | schema + 判分模块；导入管线跑通 Test 1；管理员审核编辑器（含确认建议答案） | Test 1 R&W 全部题目与答案经确认入库（代码已完成；答案待管理员逐题确认） |
-| M2 | 学生端练习模式 + 考试模式（计时、导航、标记、交卷检查）、成绩页、错题重做（方案见 [`m2-plan.md`](m2-plan.md)） | 学生可完整做 Test 1 R&W 并正确出分 |
+| M2 ✅ | 学生端练习模式 + 考试模式（计时、导航、标记、交卷检查）、成绩页、错题重做；最小学生账号（管理员创建，无自助注册）（方案见 [`m2-plan.md`](m2-plan.md)） | 学生可完整做 Test 1 R&W 并正确出分（需先在后台确认答案并发布） |
 | M3 | 写作作答收集与批改；口语材料只读页 | 管理员可批改 Part 6/7 |
-| M4 | 账号管理、成绩历史；k3s 部署上线 | 学生通过域名登录使用 |
+| M4 | 成绩历史/趋势、班级与布置作业（如需要）；k3s 部署上线 | 学生通过域名登录使用 |
 | 后续 | 上传听力音频后开放 Listening；导入更多套题 | — |
 
 ## 12. 待确认问题

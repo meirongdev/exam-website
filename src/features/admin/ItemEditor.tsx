@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useId, useState, useTransition } from "react";
 import { saveItem, type ActionResult } from "@/app/admin/actions";
 import { AssetImage } from "@/components/AssetImage";
 import type { ItemRow } from "@/content/repository";
@@ -67,6 +67,7 @@ export function ItemEditor({ item, choiceKeys, locked }: { item: ItemRow; choice
   const [result, setResult] = useState<ActionResult | null>(null);
   const [pending, start] = useTransition();
   const disabled = locked || pending;
+  const radioGroup = useId(); // unique even if Next.js keeps an earlier copy of this page mounted
 
   const set = (patch: Partial<ItemPrompt>) => setPrompt((p) => ({ ...p, ...patch }) as ItemPrompt);
 
@@ -238,7 +239,7 @@ export function ItemEditor({ item, choiceKeys, locked }: { item: ItemRow; choice
                 <label key={k} className="flex items-center gap-1">
                   <input
                     type="radio"
-                    name={`answer-${item.id}`}
+                    name={radioGroup}
                     disabled={disabled}
                     checked={answer?.kind === "choice" && answer.correct === k}
                     onChange={() => setAnswer({ kind: "choice", correct: k })}

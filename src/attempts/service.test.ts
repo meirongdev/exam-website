@@ -1,0 +1,240 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import { createMemoryDb, type Db } from "@/db";
+import { insertTestDocument, loadTest, setPaperStatus, updateItem } from "@/content/repository";
+import { TestDocument } from "@/schema/content";
+import {
+  AttemptError,
+  checkItems,
+  DEADLINE_GRACE_MS,
+  getAttemptResult,
+  getAttemptState,
+  listPublishedPapers,
+  saveResponse,
+  startAttempt,
+  startRetry,
+  studentCanReadAsset,
+  submitAttempt,
+} from "./service";
+import { authenticateStudent, createStudent, setStudentDisabled } from "./students";
+
+const T0 = new Date("2026-12-06T10:00:00Z");
+const at = (min: number) => new Date(T0.getTime() + min * 60_000);
+
+/** Two-part synthetic paper: 3 choice items, 2 one-word gaps, 1 writing task. */
+const doc = TestDocument.parse({
+  slug: "sample",
+  title: "Sample Test",
+  source: { file: "s.pdf", pageCount: 1 },
+  papers: [
+    {
+      kind: "reading_writing",
+      durationMin: 60,
+      parts: [
+        {
+          number: 1,
+          instructions: "Choose.",
+          sourcePages: [1],
+          items: [1, 2, 3].map((n) => ({
+            number: n,
+            prompt: { type: "mcq", stem: `Q${n}?`, options: [{ key: "A", text: "apple" }, { key: "B", text: "banana" }, { key: "C", text: "cherry" }] },
+            answer: { kind: "choice", correct: "B" },
+            answerSource: "admin",
+            explanation: n === 1 ? "Because bananas." : null,
+          })),
+        },
+        {
+          number: 2,
+          instructions: "One word.",
+          sourcePages: [1],
+          stimulus: { kind: "text", title: null, body: "I grew {{4}} in {{5}}." },
+          items: [
+            { number: 4, prompt: { type: "cloze_text" }, answer: { kind: "text", accepted: ["up"], format: "word" }, answerSource: "admin" },
+            { number: 5, prompt: { type: "cloze_text" }, answer: { kind: "text", accepted: ["France"], format: "word" }, answerSource: "admin" },
+          ],
+        },
+        {
+          number: 3,
+          instructions: "Write.",
+          sourcePages: [1],
+          items: [{ number: 6, points: 0, prompt: { type: "writing", task: "Write an email.", minWords: 25 } }],
+        },
+      ],
+    },
+  ],
+});
+
+let db: Db;
+let paperId: number;
+let itemIds: number[];
+let alice: number;
+let bob: number;
+
+beforeEach(async () => {
+  db = await createMemoryDb();
+  const testId = await insertTestDocument(db, doc, []);
+  const t = (await loadTest(db, testId))!;
+  paperId = t.papers[0].id;
+  itemIds = t.papers[0].parts.flatMap((p) => p.items.map((i) => i.id));
+  await setPaperStatus(db, paperId, "published");
+  alice = await createStudent(db, { username: "Alice", displayName: "Alice", password: "secret1" });
+  bob = await createStudent(db, { username: "bob", displayName: "Bob", password: "secret2" });
+});
+
+describe("students", () => {
+  it("authenticates with a normalised username and rejects wrong or disabled logins", async () => {
+    expect(await authenticateStudent(db, " ALICE ", "secret1")).toBe(alice);
+    expect(await authenticateStudent(db, "alice", "wrong")).toBeNull();
+    await setStudentDisabled(db, alice, true);
+    expect(await authenticateStudent(db, "alice", "secret1")).toBeNull();
+  });
+  it("rejects duplicate usernames", async () => {
+    await expect(createStudent(db, { username: "alice", displayName: "A2", password: "secret3" })).rejects.toThrow("已存在");
+  });
+});
+
+describe("starting", () => {
+  it("only published papers with confirmed answers can be started", async () => {
+    await setPaperStatus(db, paperId, "draft");
+    await expect(startAttempt(db, alice, { paperId, mode: "exam" }, T0)).rejects.toThrow("未发布");
+    await setPaperStatus(db, paperId, "published");
+    await updateItem(db, itemIds[0], { answerSource: "ai_suggested" });
+    await expect(startAttempt(db, alice, { paperId, mode: "exam" }, T0)).rejects.toThrow("暂不可用");
+  });
+
+  it("practice can be limited to chosen parts; exam always covers the whole paper", async () => {
+    const p = await startAttempt(db, alice, { paperId, mode: "practice", partNumbers: [2] }, T0);
+    expect((await getAttemptState(db, alice, p, T0)).paper.parts.map((x) => x.number)).toEqual([2]);
+    const e = await startAttempt(db, alice, { paperId, mode: "exam", partNumbers: [2] }, T0);
+    const state = await getAttemptState(db, alice, e, T0);
+    expect(state.paper.parts.map((x) => x.number)).toEqual([1, 2, 3]);
+    expect(state.deadlineAt).toEqual(at(60));
+  });
+
+  it("the student view never contains answers", async () => {
+    const id = await startAttempt(db, alice, { paperId, mode: "exam" }, T0);
+    const json = JSON.stringify(await getAttemptState(db, alice, id, T0));
+    expect(json).not.toContain('"answer"');
+    expect(json).not.toContain("answerSource");
+    expect(json).not.toContain("Because bananas");
+    expect(json).not.toContain("France");
+  });
+});
+
+describe("answering", () => {
+  it("autosaves values and flags, and other students cannot touch the attempt", async () => {
+    const id = await startAttempt(db, alice, { paperId, mode: "exam" }, T0);
+    await saveResponse(db, alice, id, itemIds[0], { value: "B" }, at(1));
+    await saveResponse(db, alice, id, itemIds[0], { flagged: true }, at(2));
+    await saveResponse(db, alice, id, itemIds[3], { value: "up" }, at(3));
+    const s = await getAttemptState(db, alice, id, at(4));
+    expect(s.responses[itemIds[0]]).toMatchObject({ value: "B", flagged: true });
+    expect(s.responses[itemIds[3]].value).toBe("up");
+
+    await expect(getAttemptState(db, bob, id, at(4))).rejects.toBeInstanceOf(AttemptError);
+    await expect(saveResponse(db, bob, id, itemIds[0], { value: "A" }, at(4))).rejects.toBeInstanceOf(AttemptError);
+  });
+
+  it("rejects items outside the attempt and saves after the deadline", async () => {
+    const p = await startAttempt(db, alice, { paperId, mode: "practice", partNumbers: [1] }, T0);
+    await expect(saveResponse(db, alice, p, itemIds[3], { value: "up" }, T0)).rejects.toThrow("范围");
+
+    const e = await startAttempt(db, alice, { paperId, mode: "exam" }, T0);
+    await saveResponse(db, alice, e, itemIds[0], { value: "B" }, new Date(at(60).getTime() + DEADLINE_GRACE_MS - 1));
+    await expect(saveResponse(db, alice, e, itemIds[1], { value: "B" }, at(61))).rejects.toThrow("时间已到");
+  });
+
+  it("an expired exam is auto-submitted on load, stamped at its deadline", async () => {
+    const e = await startAttempt(db, alice, { paperId, mode: "exam" }, T0);
+    await saveResponse(db, alice, e, itemIds[0], { value: "B" }, at(5));
+    const s = await getAttemptState(db, alice, e, at(90));
+    expect(s.submitted).toBe(true);
+    const r = await getAttemptResult(db, alice, e);
+    expect(r.submittedAt).toEqual(at(60));
+    expect(r.score).toBe(1);
+  });
+
+  it("practice checks grade and lock items; exams cannot be checked", async () => {
+    const p = await startAttempt(db, alice, { paperId, mode: "practice" }, T0);
+    await saveResponse(db, alice, p, itemIds[0], { value: "A" }, T0);
+    await saveResponse(db, alice, p, itemIds[4], { value: "france" }, T0);
+    const res = await checkItems(db, alice, p, [itemIds[0], itemIds[4]], at(1));
+    expect(res[itemIds[0]]).toEqual({ status: "incorrect", correctAnswer: "B  banana", explanation: "Because bananas." });
+    expect(res[itemIds[4]].status).toBe("correct");
+    await expect(saveResponse(db, alice, p, itemIds[0], { value: "B" }, at(2))).rejects.toThrow("检查过");
+    await saveResponse(db, alice, p, itemIds[0], { flagged: true }, at(2)); // flags still allowed
+    expect((await getAttemptState(db, alice, p, at(3))).responses[itemIds[0]].checked?.status).toBe("incorrect");
+
+    const e = await startAttempt(db, alice, { paperId, mode: "exam" }, T0);
+    await expect(checkItems(db, alice, e, [itemIds[0]], at(1))).rejects.toThrow("考试模式");
+  });
+});
+
+describe("submitting and results", () => {
+  it("scores objective items, lists writing separately, and blocks further edits", async () => {
+    const id = await startAttempt(db, alice, { paperId, mode: "exam" }, T0);
+    await saveResponse(db, alice, id, itemIds[0], { value: "B" }, at(1)); // correct
+    await saveResponse(db, alice, id, itemIds[1], { value: "C" }, at(1)); // wrong
+    // item 3 unanswered
+    await saveResponse(db, alice, id, itemIds[3], { value: " Up " }, at(1)); // correct after normalising
+    await saveResponse(db, alice, id, itemIds[4], { value: "Spain" }, at(1)); // wrong
+    await saveResponse(db, alice, id, itemIds[5], { value: "Dear Robbie, ..." }, at(1));
+    await submitAttempt(db, alice, id, at(30));
+
+    const r = await getAttemptResult(db, alice, id);
+    expect(r).toMatchObject({ score: 2, max: 5, percent: 40, counts: { correct: 2, incorrect: 2, unanswered: 1, manual: 1 } });
+    expect(r.parts).toEqual([{ number: 1, score: 1, max: 3 }, { number: 2, score: 1, max: 2 }, { number: 3, score: 0, max: 0 }]);
+    expect(r.items[1]).toMatchObject({ yourAnswer: "C  cherry", correctAnswer: "B  banana", status: "incorrect" });
+    await expect(saveResponse(db, alice, id, itemIds[0], { value: "A" }, at(31))).rejects.toThrow("已交卷");
+    await expect(getAttemptResult(db, bob, id)).rejects.toBeInstanceOf(AttemptError);
+  });
+
+  it("retry wrong creates a practice attempt with only incorrect and unanswered objective items", async () => {
+    const id = await startAttempt(db, alice, { paperId, mode: "exam" }, T0);
+    await saveResponse(db, alice, id, itemIds[0], { value: "B" }, at(1));
+    await saveResponse(db, alice, id, itemIds[1], { value: "A" }, at(1));
+    await saveResponse(db, alice, id, itemIds[3], { value: "up" }, at(1));
+    await saveResponse(db, alice, id, itemIds[4], { value: "France" }, at(1));
+    await submitAttempt(db, alice, id, at(10));
+
+    const retry = await startRetry(db, alice, id, "wrong", at(11));
+    const s = await getAttemptState(db, alice, retry, at(11));
+    expect(s.mode).toBe("practice");
+    expect(s.isRetry).toBe(true);
+    expect(s.paper.parts.flatMap((p) => p.items.map((i) => i.number))).toEqual([2, 3]);
+
+    const all = await startRetry(db, alice, id, "all", at(12));
+    expect((await getAttemptState(db, alice, all, at(12))).mode).toBe("exam");
+  });
+
+  it("retry wrong with nothing wrong is refused", async () => {
+    const id = await startAttempt(db, alice, { paperId, mode: "practice", partNumbers: [2] }, T0);
+    await saveResponse(db, alice, id, itemIds[3], { value: "up" }, T0);
+    await saveResponse(db, alice, id, itemIds[4], { value: "France" }, T0);
+    await submitAttempt(db, alice, id, at(1));
+    await expect(startRetry(db, alice, id, "wrong", at(2))).rejects.toThrow("没有错题");
+  });
+});
+
+describe("listing and assets", () => {
+  it("lists published papers with progress", async () => {
+    const id = await startAttempt(db, alice, { paperId, mode: "exam" }, T0);
+    let list = await listPublishedPapers(db, alice);
+    expect(list[0]).toMatchObject({ paperId, testTitle: "Sample Test", itemCount: 6, inProgressAttemptId: id, attempts: 0 });
+    await saveResponse(db, alice, id, itemIds[0], { value: "B" }, at(1));
+    await submitAttempt(db, alice, id, at(2));
+    list = await listPublishedPapers(db, alice);
+    expect(list[0]).toMatchObject({ inProgressAttemptId: null, attempts: 1, best: { score: 1, max: 5 } });
+    expect((await listPublishedPapers(db, bob))[0].attempts).toBe(0);
+
+    await setPaperStatus(db, paperId, "draft");
+    expect(await listPublishedPapers(db, alice)).toEqual([]);
+  });
+
+  it("students may only read crops and audio of published tests", async () => {
+    expect(await studentCanReadAsset(db, "tests/sample/crops/p1-abc.png")).toBe(true);
+    expect(await studentCanReadAsset(db, "tests/sample/pages/p1.png")).toBe(false);
+    expect(await studentCanReadAsset(db, "tests/sample/crops/../pages/p1.png")).toBe(false);
+    await setPaperStatus(db, paperId, "draft");
+    expect(await studentCanReadAsset(db, "tests/sample/crops/p1-abc.png")).toBe(false);
+  });
+});

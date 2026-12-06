@@ -1,4 +1,4 @@
-import { boolean, integer, jsonb, pgTable, serial, text, timestamp, uniqueIndex } from "drizzle-orm/pg-core";
+import { boolean, integer, jsonb, pgTable, primaryKey, serial, text, timestamp, uniqueIndex } from "drizzle-orm/pg-core";
 import type {
   AnswerKey,
   AnswerSource,
@@ -77,3 +77,51 @@ export const assets = pgTable("assets", {
   width: integer("width"),
   height: integer("height"),
 });
+
+// ---------------------------------------------------------------------------
+// Students and attempts (M2)
+// ---------------------------------------------------------------------------
+
+/** Student accounts, created by the admin. Only what is needed to log in. */
+export const students = pgTable("students", {
+  id: serial("id").primaryKey(),
+  username: text("username").notNull().unique(),
+  displayName: text("display_name").notNull(),
+  /** scrypt: "salt:hash", both base64. */
+  passwordHash: text("password_hash").notNull(),
+  disabled: boolean("disabled").notNull().default(false),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const attempts = pgTable("attempts", {
+  id: serial("id").primaryKey(),
+  studentId: integer("student_id").notNull().references(() => students.id, { onDelete: "cascade" }),
+  paperId: integer("paper_id").notNull().references(() => papers.id, { onDelete: "cascade" }),
+  mode: text("mode").$type<"exam" | "practice">().notNull(),
+  /** Items in this attempt, in order (whole paper, chosen parts, or wrong items of an earlier attempt). */
+  itemIds: jsonb("item_ids").$type<number[]>().notNull(),
+  /** The attempt this one redoes, if any. */
+  retryOf: integer("retry_of"),
+  startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(),
+  /** Exam mode only: answers after this moment are not accepted. */
+  deadlineAt: timestamp("deadline_at", { withTimezone: true }),
+  submittedAt: timestamp("submitted_at", { withTimezone: true }),
+  score: integer("score"),
+  maxScore: integer("max_score"),
+});
+
+export const responses = pgTable(
+  "responses",
+  {
+    attemptId: integer("attempt_id").notNull().references(() => attempts.id, { onDelete: "cascade" }),
+    itemId: integer("item_id").notNull().references(() => items.id, { onDelete: "cascade" }),
+    value: text("value"),
+    flagged: boolean("flagged").notNull().default(false),
+    /** Practice mode: the student checked this item; it is now graded and locked. */
+    checked: boolean("checked").notNull().default(false),
+    status: text("status").$type<"correct" | "incorrect" | "unanswered" | "manual">(),
+    score: integer("score"),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.attemptId, t.itemId] })],
+);

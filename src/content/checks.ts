@@ -128,16 +128,10 @@ export function checkPaper(paper: Paper): Issue[] {
   return issues;
 }
 
-/**
- * Everything that must be true before students can see a paper.
- * An empty list means the paper can be published.
- */
-export function publishBlockers(paper: Paper): Issue[] {
-  const blockers = checkPaper(paper).filter((i) => i.severity === "error");
+/** Items whose answer key cannot be used for grading yet (missing, unconfirmed, flagged). */
+export function answerBlockers(paper: Paper): Issue[] {
+  const blockers: Issue[] = [];
   for (const part of paper.parts) {
-    if (paper.kind === "listening" && !part.audioAsset) {
-      blockers.push({ severity: "error", paper: paper.kind, part: part.number, message: "no audio uploaded" });
-    }
     for (const item of part.items) {
       const at = { severity: "error" as const, paper: paper.kind, part: part.number, item: item.number };
       if (item.needsReview) blockers.push({ ...at, message: "flagged for review" });
@@ -147,4 +141,18 @@ export function publishBlockers(paper: Paper): Issue[] {
     }
   }
   return blockers;
+}
+
+/**
+ * Everything that must be true before students can see a paper.
+ * An empty list means the paper can be published.
+ */
+export function publishBlockers(paper: Paper): Issue[] {
+  const blockers = checkPaper(paper).filter((i) => i.severity === "error");
+  if (paper.kind === "listening") {
+    for (const part of paper.parts) {
+      if (!part.audioAsset) blockers.push({ severity: "error", paper: paper.kind, part: part.number, message: "no audio uploaded" });
+    }
+  }
+  return [...blockers, ...answerBlockers(paper)];
 }

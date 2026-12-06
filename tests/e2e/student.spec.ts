@@ -1,0 +1,113 @@
+import { expect, test, type Page } from "@playwright/test";
+import { E2E_STUDENT } from "../../playwright.config";
+
+async function login(page: Page) {
+  await page.goto("/");
+  await expect(page).toHaveURL(/\/login$/);
+  await page.getByLabel("用户名").fill(E2E_STUDENT.username);
+  await page.getByLabel("密码").fill(E2E_STUDENT.password);
+  await page.getByRole("button", { name: "登录" }).click();
+  await expect(page.getByRole("heading", { name: "选择试卷" })).toBeVisible();
+}
+
+async function waitSaved(page: Page) {
+  await expect(page.getByText("已自动保存")).toBeVisible();
+}
+
+test("wrong student password is rejected", async ({ page }) => {
+  await page.goto("/login");
+  await page.getByLabel("用户名").fill(E2E_STUDENT.username);
+  await page.getByLabel("密码").fill("nope");
+  await page.getByRole("button", { name: "登录" }).click();
+  await expect(page.getByRole("alert").filter({ hasText: "用户名或密码错误" })).toBeVisible();
+});
+
+test("exam: autosave survives reload, review before submit, scored result, retry wrong in practice", async ({ page }) => {
+  await login(page);
+  // Only published papers are listed.
+  await expect(page.getByText("E2E Sample Test")).toHaveCount(0);
+  await page.getByRole("link", { name: /E2E Student Test/ }).click();
+  await page.getByRole("button", { name: "开始" }).click();
+
+  await expect(page.getByRole("timer")).toBeVisible();
+
+  // Part 1: the notice picture is served to the student.
+  const img = page.locator("#part-top img").first();
+  await expect.poll(() => img.evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth)).toBeGreaterThan(0);
+
+  const q1 = page.locator("fieldset:visible", { hasText: "(1)" });
+  await q1.getByRole("radio", { name: /B\s*banana/ }).check();
+  await waitSaved(page);
+  const q2 = page.locator("fieldset:visible", { hasText: "(2)" });
+  await q2.getByRole("radio", { name: /C\s*cherry/ }).check();
+  await q2.getByRole("button", { name: /标记 第 2 题/ }).click();
+  await waitSaved(page);
+
+  // Part 2: inline gaps.
+  await page.getByRole("button", { name: "下一部分" }).click();
+  await page.getByLabel("第 4 题", { exact: true }).selectOption("A");
+  await page.getByLabel("第 5 题", { exact: true }).fill("Eat");
+  await waitSaved(page);
+
+  // Reload: everything is still there.
+  await page.reload();
+  await expect(page.locator("fieldset:visible", { hasText: "(1)" }).getByRole("radio", { name: /B\s*banana/ })).toBeChecked();
+  await page.getByRole("button", { name: /^P2$/ }).click();
+  await expect(page.getByLabel("第 5 题", { exact: true })).toHaveValue("Eat");
+
+  // Review lists unanswered (3, 6) and flagged (2).
+  await page.getByRole("button", { name: "交卷", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText("未作答（2）：3、6");
+  await expect(dialog).toContainText("已标记（1）：2");
+  await dialog.getByRole("button", { name: "确认交卷" }).click();
+
+  // Result: 1 (Q1) + 1 (Q4) + 1 (Q5 "Eat" ≡ "eat") = 3 of 5.
+  await expect(page).toHaveURL(/\/result$/);
+  await expect(page.getByText("/ 5")).toBeVisible();
+  await expect(page.locator("p.text-4xl:visible")).toContainText("3");
+  const r2 = page.locator("article:visible", { hasText: "(2)" });
+  await expect(r2).toContainText("✗ 错误");
+  await expect(r2).toContainText("正确答案：B  banana");
+  await expect(page.locator("article:visible", { hasText: "(1)" })).toContainText("解析：Bananas are yellow.");
+
+  // Retry wrong → practice with only Q2 and Q3.
+  await page.getByRole("button", { name: "只重做错题" }).click();
+  await expect(page.getByText("错题重做")).toBeVisible();
+  await expect(page.locator("fieldset:visible")).toHaveCount(2);
+  await page.locator("fieldset:visible", { hasText: "(2)" }).getByRole("radio", { name: /B\s*banana/ }).check();
+  await page.locator("fieldset:visible", { hasText: "(3)" }).getByRole("radio", { name: /A\s*apple/ }).check();
+  await waitSaved(page);
+  await page.getByRole("button", { name: "检查本部分答案" }).click();
+  await expect(page.locator("fieldset:visible", { hasText: "(2)" })).toContainText("✓ 正确");
+  await expect(page.locator("fieldset:visible", { hasText: "(3)" })).toContainText("正确答案：B  banana");
+  // Checked items are locked.
+  await expect(page.locator("fieldset:visible", { hasText: "(3)" }).getByRole("radio").first()).toBeDisabled();
+
+  await page.getByRole("button", { name: "交卷", exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "确认交卷" }).click();
+  await expect(page.locator("p.text-4xl:visible")).toContainText("1");
+  await expect(page.getByText("/ 2")).toBeVisible();
+});
+
+test("practice can be limited to chosen parts", async ({ page }) => {
+  await login(page);
+  await page.getByRole("link", { name: /E2E Student Test/ }).click();
+  await page.getByRole("radio", { name: /练习模式/ }).check();
+  await page.getByRole("checkbox", { name: /Part 1/ }).uncheck();
+  await page.getByRole("checkbox", { name: /Part 3/ }).uncheck();
+  await page.getByRole("button", { name: "开始" }).click();
+  await expect(page.getByRole("heading", { name: "Part 2" })).toBeVisible();
+  await expect(page.getByRole("timer")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /^P\d$/ })).toHaveCount(1);
+});
+
+test("students cannot see full scans, admin pages, or other content", async ({ page }) => {
+  await login(page);
+  const scan = await page.request.get("/api/assets/tests/e2e-student/pages/p1.png");
+  expect(scan.status()).toBe(401);
+  const draftCrop = await page.request.get("/api/assets/tests/e2e-sample/crops/whatever.png");
+  expect(draftCrop.status()).toBe(401);
+  await page.goto("/admin");
+  await expect(page).toHaveURL(/\/admin\/login/);
+});
