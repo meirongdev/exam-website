@@ -84,6 +84,12 @@ const studentDoc = TestDocument.parse({
           number: 1,
           instructions: "For each question, choose the correct answer.",
           sourcePages: [1],
+          // A reading text, so the student player shows its split view (text left, questions right).
+          stimulus: {
+            kind: "text",
+            title: "Fruit at the market",
+            body: "Every Saturday Mia goes to the market with her grandfather.\n\nThey always buy bananas, because they are yellow and sweet. Her grandfather likes apples, but Mia thinks they are too hard.\n\nAfter shopping they sit by the river and eat cherries.",
+          },
           items: [1, 2, 3].map((n) => ({
             number: n,
             prompt: {
