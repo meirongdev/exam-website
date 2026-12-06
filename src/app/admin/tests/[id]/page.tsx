@@ -1,0 +1,167 @@
+import type { Metadata } from "next";
+import Link from "next/link";
+import { notFound } from "next/navigation";
+import { Suspense } from "react";
+import { requireAdmin } from "@/auth/admin";
+import { publishBlockers } from "@/content/checks";
+import { loadTest, type PartRow, type TestRow } from "@/content/repository";
+import { getDb } from "@/db";
+import { AssetImage } from "@/components/AssetImage";
+import { ExamMarkdown } from "@/components/ExamMarkdown";
+import { ItemEditor } from "@/features/admin/ItemEditor";
+import { PartEditor } from "@/features/admin/PartEditor";
+import { PublishPanel, type Blocker } from "@/features/admin/PublishPanel";
+import type { PaperKind } from "@/schema/content";
+
+export const metadata: Metadata = { title: "审核试卷" };
+
+const PAPER_LABEL: Record<PaperKind, string> = { reading_writing: "Reading & Writing", listening: "Listening" };
+
+function choiceKeys(part: PartRow, item: PartRow["items"][number]): string[] {
+  const p = item.prompt;
+  if (p.type === "mcq" || p.type === "cloze_select" || p.type === "mcq_image") return p.options.map((o) => o.key);
+  if (p.type === "matching" && part.stimulus.kind === "options") return part.stimulus.options.map((o) => o.key);
+  return [];
+}
+
+function Stimulus({ part }: { part: PartRow }) {
+  const s = part.stimulus;
+  if (s.kind === "none") return null;
+  return (
+    <div className="rounded-lg border border-slate-200 bg-white p-4 text-sm">
+      {s.kind === "text" && (
+        <>
+          {s.title && <h3 className="mb-2 text-center font-semibold">{s.title}</h3>}
+          <ExamMarkdown>{s.body}</ExamMarkdown>
+        </>
+      )}
+      {s.kind === "texts" &&
+        s.texts.map((t) => (
+          <section key={t.key} className="mb-3">
+            <h3 className="font-semibold">
+              {t.key} · {t.title}
+            </h3>
+            <ExamMarkdown>{t.body}</ExamMarkdown>
+          </section>
+        ))}
+      {s.kind === "options" && (
+        <div>
+          <p className="mb-1 font-semibold">{s.rightHeading ?? "选项"}</p>
+          <ul className="grid grid-cols-2 gap-1">
+            {s.options.map((o) => (
+              <li key={o.key}>
+                <span className="font-semibold">{o.key}</span> {o.text}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function PartSection({ test, part, locked }: { test: TestRow; part: PartRow; locked: boolean }) {
+  const pages = test.pages.filter((p) => part.sourcePages.includes(p.page));
+  return (
+    <section id={`part-${part.id}`} className="grid gap-6 border-t border-slate-200 pt-6 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
+      <aside className="flex flex-col gap-3 lg:sticky lg:top-28 lg:max-h-[calc(100vh-8rem)] lg:self-start lg:overflow-auto">
+        <p className="text-xs text-slate-500">原卷 · 第 {part.sourcePages.join("、")} 页</p>
+        {pages.map((p) => (
+          <AssetImage key={p.page} path={p.path} alt={`原卷第 ${p.page} 页`} className="w-full rounded border border-slate-200 bg-white" />
+        ))}
+      </aside>
+      <div className="flex flex-col gap-4">
+        <header>
+          <h2 className="text-lg font-semibold">Part {part.number}</h2>
+          <p className="text-sm text-slate-600">{part.instructions}</p>
+          {part.context && <p className="mt-1 text-sm italic text-slate-600">{part.context}</p>}
+          {part.example && (
+            <p className="mt-1 text-sm text-slate-600">
+              例题：{part.example.text} → <strong>{part.example.answer}</strong>
+            </p>
+          )}
+          {test.papers.some((pp) => pp.kind === "listening" && pp.parts.some((x) => x.id === part.id)) && !part.audioAsset && (
+            <p className="mt-1 text-sm text-red-700">未上传音频（听力发布前需要）</p>
+          )}
+        </header>
+        <Stimulus part={part} />
+        <PartEditor part={part} locked={locked} />
+        {part.items.map((item) => (
+          <ItemEditor key={item.id} item={item} choiceKeys={choiceKeys(part, item)} locked={locked} />
+        ))}
+      </div>
+    </section>
+  );
+}
+
+async function Editor({ params, searchParams }: Pick<PageProps<"/admin/tests/[id]">, "params" | "searchParams">) {
+  await requireAdmin();
+  const { id } = await params;
+  const sp = await searchParams;
+  const test = await loadTest(await getDb(), Number(id));
+  if (!test) notFound();
+
+  const kind: PaperKind = sp.paper === "listening" ? "listening" : "reading_writing";
+  const paper = test.papers.find((p) => p.kind === kind) ?? test.papers[0];
+  const locked = paper.status === "published";
+
+  const itemIdOf = (part?: number, number?: number) =>
+    paper.parts.find((p) => p.number === part)?.items.find((i) => i.number === number)?.id ?? null;
+  const blockers: Blocker[] = publishBlockers(paper).map((b) => ({
+    itemId: itemIdOf(b.part, b.item),
+    label: `Part ${b.part ?? "-"}${b.item ? ` 第 ${b.item} 题` : ""}`,
+    message: b.message,
+  }));
+  const all = paper.parts.flatMap((p) => p.items).filter((i) => i.prompt.type !== "writing");
+  const stats = {
+    items: all.length,
+    confirmed: all.filter((i) => i.answer && i.answerSource !== "ai_suggested").length,
+    pending: all.filter((i) => i.answer && i.answerSource === "ai_suggested").length,
+    missing: all.filter((i) => !i.answer).length,
+  };
+
+  return (
+    <>
+      <div className="sticky top-[49px] z-10 -mx-6 flex flex-col gap-3 border-b border-slate-200 bg-slate-50/95 px-6 py-3 backdrop-blur">
+        <div className="flex flex-wrap items-center gap-3">
+          <h1 className="text-xl font-semibold">{test.title}</h1>
+          <nav className="flex gap-1">
+            {test.papers.map((p) => (
+              <Link
+                key={p.id}
+                href={`/admin/tests/${test.id}?paper=${p.kind}`}
+                className={`rounded-md px-3 py-1 text-sm ${p.id === paper.id ? "bg-slate-900 text-white" : "bg-white text-slate-700 hover:bg-slate-100"}`}
+              >
+                {PAPER_LABEL[p.kind]}
+              </Link>
+            ))}
+          </nav>
+          <nav className="flex flex-wrap gap-1 text-sm">
+            {paper.parts.map((p) => (
+              <a key={p.id} href={`#part-${p.id}`} className="rounded px-2 py-0.5 text-slate-600 hover:bg-white">
+                P{p.number}
+              </a>
+            ))}
+          </nav>
+        </div>
+        <PublishPanel paperId={paper.id} status={paper.status} blockers={blockers} stats={stats} />
+        {locked && <p className="text-sm text-slate-600">已发布的试卷为只读；如需修改请先取消发布。</p>}
+      </div>
+      <div className="flex flex-col gap-8 pt-6">
+        {paper.parts.map((part) => (
+          <PartSection key={part.id} test={test} part={part} locked={locked} />
+        ))}
+      </div>
+    </>
+  );
+}
+
+export default function TestEditorPage(props: PageProps<"/admin/tests/[id]">) {
+  return (
+    <main className="w-full px-6 pb-24">
+      <Suspense fallback={<p className="p-6 text-slate-500">加载中…</p>}>
+        <Editor params={props.params} searchParams={props.searchParams} />
+      </Suspense>
+    </main>
+  );
+}
