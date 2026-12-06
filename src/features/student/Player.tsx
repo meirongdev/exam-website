@@ -7,6 +7,7 @@ import { AssetImage, assetUrl } from "@/components/AssetImage";
 import { checkItemsAction, saveResponseAction, submitAttemptAction } from "./actions";
 import { statusLabel, t } from "./copy";
 import { Passage } from "./Passage";
+import { browserStorage, readPending, recordPending, settlePending, unsynced, clearPending, type PendingEntry } from "./pending";
 
 type SaveStatus = "idle" | "saving" | "saved" | "error";
 const INLINE_TYPES = new Set(["cloze_select", "cloze_text", "gap_text"]);
@@ -114,21 +115,43 @@ export function Player({ state, serverNow }: { state: AttemptState; serverNow: n
   // ----- autosave -----
   const timers = useRef(new Map<number, ReturnType<typeof setTimeout>>());
   const inflight = useRef(0);
+  /**
+   * The newest value/flag per item. A retry sends this rather than the value it started with,
+   * so a slow retry can never overwrite what the student typed afterwards.
+   */
+  const latest = useRef(new Map<number, PendingEntry>());
+  const remember = (itemId: number, patch: PendingEntry) => {
+    latest.current.set(itemId, { ...latest.current.get(itemId), ...patch });
+    recordPending(browserStorage(), state.id, itemId, patch); // survives a closed tab or a dead connection
+  };
 
   const persist = useCallback(
-    async (itemId: number, patch: { value?: string | null; flagged?: boolean }): Promise<void> => {
+    async (itemId: number, patch: PendingEntry): Promise<void> => {
       inflight.current += 1;
       setSaveStatus("saving");
       let saved = false;
       try {
         // Transient failures are retried with backoff; rule violations (time up, locked) are shown at once.
         for (let attempt = 0; ; attempt++) {
-          const res = await saveResponseAction(state.id, itemId, patch).catch(() => ({ ok: false as const, error: TRANSIENT }));
+          const l = latest.current.get(itemId);
+          const send: PendingEntry = {};
+          if (patch.value !== undefined) send.value = l?.value ?? patch.value;
+          if (patch.flagged !== undefined) send.flagged = l?.flagged ?? patch.flagged;
+          const res = await saveResponseAction(state.id, itemId, send).catch(() => ({ ok: false as const, error: TRANSIENT }));
           if (res.ok) {
+            settlePending(browserStorage(), state.id, itemId, send);
             saved = true;
             return;
           }
-          if (res.error !== TRANSIENT || attempt >= 3) {
+          if (res.error !== TRANSIENT) {
+            // The server refused this change for good (time up, item locked): do not replay it later.
+            settlePending(browserStorage(), state.id, itemId, send);
+            setError(res.error);
+            setSaveStatus("error");
+            return;
+          }
+          if (attempt >= 3) {
+            // Still offline: the answer stays in local storage and is re-sent on reconnect or reload.
             setError(res.error);
             setSaveStatus("error");
             return;
@@ -147,6 +170,7 @@ export function Player({ state, serverNow }: { state: AttemptState; serverNow: n
 
   const setValue = (itemId: number, value: string, immediate: boolean) => {
     setValues((v) => ({ ...v, [itemId]: value }));
+    remember(itemId, { value });
     const prev = timers.current.get(itemId);
     if (prev) clearTimeout(prev);
     if (immediate) {
@@ -181,8 +205,39 @@ export function Player({ state, serverNow }: { state: AttemptState; serverNow: n
   const toggleFlag = (itemId: number) => {
     const next = !flags[itemId];
     setFlags((f) => ({ ...f, [itemId]: next }));
+    remember(itemId, { flagged: next });
     void persist(itemId, { flagged: next });
   };
+
+  // Answers left over from an earlier visit that never reached the server (closed tab, no connection):
+  // put them back on screen and send them now.
+  const restored = useRef(false);
+  useEffect(() => {
+    if (restored.current) return;
+    restored.current = true;
+    const storage = browserStorage();
+    const todo = unsynced(readPending(storage, state.id), state.responses);
+    clearPending(storage, state.id); // drops entries the server already has
+    const ids = Object.keys(todo).map(Number);
+    if (ids.length === 0) return;
+    for (const id of ids) {
+      latest.current.set(id, todo[id]);
+      recordPending(storage, state.id, id, todo[id]);
+    }
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- localStorage only exists in the browser, so this cannot run during render
+    setValues((v) => ({ ...v, ...Object.fromEntries(ids.filter((id) => todo[id].value !== undefined).map((id) => [id, todo[id].value as string])) }));
+    setFlags((f) => ({ ...f, ...Object.fromEntries(ids.filter((id) => todo[id].flagged !== undefined).map((id) => [id, todo[id].flagged as boolean])) }));
+    for (const id of ids) void persist(id, todo[id]);
+  }, [state.id, state.responses, persist]);
+
+  // Back online: send whatever is still waiting.
+  useEffect(() => {
+    const onOnline = () => {
+      for (const [k, entry] of Object.entries(readPending(browserStorage(), state.id))) void persist(Number(k), entry);
+    };
+    window.addEventListener("online", onOnline);
+    return () => window.removeEventListener("online", onOnline);
+  }, [state.id, persist]);
 
   // ----- submit / timer -----
   const submit = useCallback(() => {

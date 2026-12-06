@@ -16,7 +16,7 @@ import {
   updatePart,
 } from "@/content/repository";
 import { getDb } from "@/db";
-import { createStudent, DuplicateUsernameError, setStudentDisabled, setStudentPassword } from "@/attempts/students";
+import { createStudent, DuplicateUsernameError, setStudentDisabled, setStudentPassword, unlockStudent } from "@/attempts/students";
 import { AnswerKey, ItemPrompt, PartExample, Stimulus } from "@/schema/content";
 
 export type ActionResult = { ok: true; message?: string } | { ok: false; error: string };
@@ -169,6 +169,13 @@ export async function resetStudentPasswordAction(studentId: number, password: st
     if (e instanceof z.ZodError) return { ok: false, error: e.issues.map((i) => i.message).join("；") };
     return { ok: false, error: errorMessage(e) };
   }
+}
+
+export async function unlockStudentAction(studentId: number): Promise<ActionResult> {
+  await requireAdmin();
+  await unlockStudent(await getDb(), studentId);
+  refresh();
+  return { ok: true, message: "已解除锁定" };
 }
 
 export async function setStudentDisabledAction(studentId: number, disabled: boolean): Promise<ActionResult> {

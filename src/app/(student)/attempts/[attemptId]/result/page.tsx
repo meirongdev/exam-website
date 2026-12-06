@@ -5,6 +5,7 @@ import { Suspense } from "react";
 import { requireStudent } from "@/auth/student";
 import { AttemptError, getAttemptResult } from "@/attempts/service";
 import { getDb } from "@/db";
+import { ClearPending } from "@/features/student/ClearPending";
 import { statusLabel, t } from "@/features/student/copy";
 import { RetryButtons } from "@/features/student/RetryButtons";
 
@@ -32,6 +33,7 @@ async function Result({ params }: Pick<PageProps<"/attempts/[attemptId]/result">
   const wrong = r.counts.incorrect + r.counts.unanswered;
   return (
     <>
+      <ClearPending attemptId={r.id} />
       <header className="flex flex-col gap-1">
         <Link href={`/papers/${r.paperId}`} className="text-sm text-slate-500 hover:text-slate-800">
           ← {r.testTitle} · {t.paperKind[r.kind]}

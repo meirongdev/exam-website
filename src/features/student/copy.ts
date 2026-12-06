@@ -40,6 +40,8 @@ export const t = {
   noAudio: "本部分暂无录音",
   fontSize: "字号",
   choose: "请选择",
+  loginFailed: "用户名或密码错误",
+  locked: (minutes: number) => `尝试次数过多，账号已暂时锁定，请约 ${minutes} 分钟后再试，或联系老师重置密码`,
 } as const;
 
 export const statusLabel = {

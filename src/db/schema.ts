@@ -91,6 +91,10 @@ export const students = pgTable("students", {
   /** scrypt: "salt:hash", both base64. */
   passwordHash: text("password_hash").notNull(),
   disabled: boolean("disabled").notNull().default(false),
+  /** Consecutive wrong passwords since the last success or lock. */
+  failedLogins: integer("failed_logins").notNull().default(0),
+  /** While in the future, logins are refused even with the right password. */
+  lockedUntil: timestamp("locked_until", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 

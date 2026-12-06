@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { E2E_STUDENT } from "../../playwright.config";
+import { E2E_LOCKED_STUDENT, E2E_PASSWORD, E2E_STUDENT } from "../../playwright.config";
 
 async function login(page: Page) {
   await page.goto("/");
@@ -110,4 +110,72 @@ test("students cannot see full scans, admin pages, or other content", async ({ p
   expect(draftCrop.status()).toBe(401);
   await page.goto("/admin");
   await expect(page).toHaveURL(/\/admin\/login/);
+});
+
+test("answers that could not be saved survive a reload and are sent once the connection is back", async ({ page }) => {
+  await login(page);
+  await page.getByRole("link", { name: /E2E Student Test/ }).click();
+  await page.getByRole("radio", { name: /练习模式/ }).check();
+  await page.getByRole("checkbox", { name: /Part 1/ }).uncheck();
+  await page.getByRole("checkbox", { name: /Part 3/ }).uncheck();
+  await page.getByRole("button", { name: "开始" }).click();
+  await expect(page.getByRole("heading", { name: "Part 2" })).toBeVisible();
+  const attemptUrl = page.url();
+
+  // Server actions are POSTs carrying a Next-Action header; make them all fail like a dead connection.
+  const isAction = (r: { method(): string; headers(): Record<string, string> }) => r.method() === "POST" && "next-action" in r.headers();
+  await page.route("**/*", (route) => (isAction(route.request()) ? route.abort("connectionfailed") : route.continue()));
+  const gap = page.getByLabel("第 5 题", { exact: true });
+  await gap.fill("France");
+  await expect(page.getByText("保存失败，正在重试")).toBeVisible();
+  await page.evaluate(() => (window.onbeforeunload = null));
+  await page.reload({ waitUntil: "domcontentloaded" }).catch(() => {});
+
+  // Still offline after the reload: the answer comes back from the browser, not from the server.
+  await expect(page.getByLabel("第 5 题", { exact: true })).toHaveValue("France");
+
+  // Connection restored: the page sends it on the next reload.
+  await page.unroute("**/*");
+  await page.goto(attemptUrl);
+  await expect(page.getByLabel("第 5 题", { exact: true })).toHaveValue("France");
+  await waitSaved(page);
+  expect(await page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith("exam:pending:")))).toEqual([]);
+
+  // And it really is on the server now: wipe local storage and reload.
+  await page.evaluate(() => localStorage.clear());
+  await page.reload();
+  await expect(page.getByLabel("第 5 题", { exact: true })).toHaveValue("France");
+});
+
+test("a student is locked out after repeated wrong passwords until the admin unlocks them", async ({ page, browser }) => {
+  const tryLogin = async (password: string) => {
+    await page.goto("/login");
+    await page.getByLabel("用户名").fill(E2E_LOCKED_STUDENT.username);
+    await page.getByLabel("密码").fill(password);
+    await page.getByRole("button", { name: "登录" }).click();
+  };
+  for (let i = 0; i < 4; i++) {
+    await tryLogin("wrong");
+    await expect(page.getByRole("alert").filter({ hasText: "用户名或密码错误" })).toBeVisible();
+  }
+  await tryLogin("wrong"); // the fifth
+  await expect(page.getByRole("alert").filter({ hasText: "暂时锁定" })).toBeVisible();
+  // The right password is refused too while locked.
+  await tryLogin(E2E_LOCKED_STUDENT.password);
+  await expect(page.getByRole("alert").filter({ hasText: "暂时锁定" })).toBeVisible();
+
+  // The admin sees the lock and lifts it.
+  const adminPage = await (await browser.newContext()).newPage();
+  await adminPage.goto("/admin/login");
+  await adminPage.getByLabel("密码").fill(E2E_PASSWORD);
+  await adminPage.getByRole("button", { name: "登录" }).click();
+  await expect(adminPage).toHaveURL(/\/admin$/);
+  await adminPage.goto("/admin/students");
+  const row = adminPage.getByRole("row", { name: /e2e-locked/ });
+  await expect(row.getByText("已锁定")).toBeVisible();
+  await row.getByRole("button", { name: "解除锁定" }).click();
+  await expect(row.getByText("已解除锁定")).toBeVisible();
+
+  await tryLogin(E2E_LOCKED_STUDENT.password);
+  await expect(page.getByRole("heading", { name: "选择试卷" })).toBeVisible();
 });

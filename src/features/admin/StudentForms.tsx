@@ -1,7 +1,7 @@
 "use client";
 
 import { useActionState, useState, useTransition } from "react";
-import { createStudentAction, resetStudentPasswordAction, setStudentDisabledAction, type ActionResult } from "@/app/admin/actions";
+import { createStudentAction, resetStudentPasswordAction, setStudentDisabledAction, unlockStudentAction, type ActionResult } from "@/app/admin/actions";
 
 const input = "rounded border border-slate-300 px-2 py-1.5 text-sm";
 
@@ -33,7 +33,7 @@ export function CreateStudentForm() {
   );
 }
 
-export function StudentRowActions({ id, disabled }: { id: number; disabled: boolean }) {
+export function StudentRowActions({ id, disabled, locked }: { id: number; disabled: boolean; locked: boolean }) {
   const [result, setResult] = useState<ActionResult | null>(null);
   const [pending, start] = useTransition();
   return (
@@ -52,6 +52,11 @@ export function StudentRowActions({ id, disabled }: { id: number; disabled: bool
       <button type="button" disabled={pending} className="text-sm text-slate-700 underline" onClick={() => start(async () => setResult(await setStudentDisabledAction(id, !disabled)))}>
         {disabled ? "启用" : "停用"}
       </button>
+      {locked && (
+        <button type="button" disabled={pending} className="text-sm text-slate-700 underline" onClick={() => start(async () => setResult(await unlockStudentAction(id)))}>
+          解除锁定
+        </button>
+      )}
       {result && <span className={`text-xs ${result.ok ? "text-emerald-700" : "text-red-700"}`}>{result.ok ? result.message : result.error}</span>}
     </div>
   );

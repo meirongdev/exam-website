@@ -14,6 +14,7 @@ import {
 } from "@/attempts/service";
 import { authenticateStudent } from "@/attempts/students";
 import { getDb } from "@/db";
+import { t } from "./copy";
 
 export type Result<T = undefined> = { ok: true; data: T } | { ok: false; error: string };
 
@@ -25,9 +26,9 @@ function fail(e: unknown): { ok: false; error: string } {
 }
 
 export async function studentLogin(_prev: Result | null, form: FormData): Promise<Result> {
-  const id = await authenticateStudent(await getDb(), String(form.get("username") ?? ""), String(form.get("password") ?? ""));
-  if (id == null) return { ok: false, error: "用户名或密码错误" };
-  await startStudentSession(id);
+  const res = await authenticateStudent(await getDb(), String(form.get("username") ?? ""), String(form.get("password") ?? ""), new Date());
+  if (!res.ok) return { ok: false, error: res.reason === "locked" ? t.locked(Math.max(1, Math.ceil((res.until.getTime() - Date.now()) / 60_000))) : t.loginFailed };
+  await startStudentSession(res.id);
   redirect("/");
 }
 

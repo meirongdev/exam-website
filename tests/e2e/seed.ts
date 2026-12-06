@@ -126,5 +126,7 @@ const studentTestId = await insertTestDocument(db, studentDoc, studentPages);
 const studentTest = (await loadTest(db, studentTestId))!;
 await setPaperStatus(db, studentTest.papers[0].id, "published");
 await createStudent(db, { username: "e2e-student", displayName: "小明", password: "student-pass" });
+// Used only by the lockout test, so locking it cannot affect the other tests.
+await createStudent(db, { username: "e2e-locked", displayName: "小锁", password: "locked-pass" });
 console.log(`seeded published test ${studentTestId} and student e2e-student`);
 process.exit(0);

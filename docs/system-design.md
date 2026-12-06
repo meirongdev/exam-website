@@ -218,7 +218,7 @@ Item(id, partId, number, itemType, prompt JSONB, answerKey JSONB,
 Asset(id, kind: page|image|audio|pdf, url, testId, meta JSONB)
 SpeakingMaterial(id, testId, scriptAssetId, visualsAssetId)   -- 只读展示
 
-Student(id, username, displayName, passwordHash, disabled)   -- M2 已实现；管理员为单账号（ADMIN_PASSWORD）
+Student(id, username, displayName, passwordHash, disabled, failedLogins, lockedUntil)   -- M2 已实现；管理员为单账号（ADMIN_PASSWORD）
 Class(id, teacherId, name, joinCode)
 Enrollment(classId, studentId)
 Assignment(id, classId, testId|paperId|partIds[], mode: exam|practice, dueAt?)

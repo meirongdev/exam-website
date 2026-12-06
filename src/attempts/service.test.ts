@@ -15,7 +15,7 @@ import {
   studentCanReadAsset,
   submitAttempt,
 } from "./service";
-import { authenticateStudent, createStudent, setStudentDisabled } from "./students";
+import { authenticateStudent, createStudent, LOCK_MS, MAX_FAILED_LOGINS, setStudentDisabled, setStudentPassword, unlockStudent } from "./students";
 
 const T0 = new Date("2026-12-06T10:00:00Z");
 const at = (min: number) => new Date(T0.getTime() + min * 60_000);
@@ -82,10 +82,45 @@ beforeEach(async () => {
 
 describe("students", () => {
   it("authenticates with a normalised username and rejects wrong or disabled logins", async () => {
-    expect(await authenticateStudent(db, " ALICE ", "secret1")).toBe(alice);
-    expect(await authenticateStudent(db, "alice", "wrong")).toBeNull();
+    expect(await authenticateStudent(db, " ALICE ", "secret1", T0)).toEqual({ ok: true, id: alice });
+    expect(await authenticateStudent(db, "alice", "wrong", T0)).toEqual({ ok: false, reason: "invalid" });
+    expect(await authenticateStudent(db, "nobody", "secret1", T0)).toEqual({ ok: false, reason: "invalid" });
     await setStudentDisabled(db, alice, true);
-    expect(await authenticateStudent(db, "alice", "secret1")).toBeNull();
+    expect(await authenticateStudent(db, "alice", "secret1", T0)).toEqual({ ok: false, reason: "invalid" });
+  });
+
+  it("locks the account after repeated wrong passwords, even for the right one", async () => {
+    for (let i = 1; i < MAX_FAILED_LOGINS; i++) {
+      expect(await authenticateStudent(db, "alice", "wrong", T0)).toEqual({ ok: false, reason: "invalid" });
+    }
+    const locked = { ok: false, reason: "locked", until: new Date(T0.getTime() + LOCK_MS) };
+    expect(await authenticateStudent(db, "alice", "wrong", T0)).toEqual(locked);
+    expect(await authenticateStudent(db, "alice", "secret1", at(1))).toEqual(locked);
+    // Other accounts are unaffected, and the lock expires by itself.
+    expect(await authenticateStudent(db, "bob", "secret2", at(1))).toEqual({ ok: true, id: bob });
+    expect(await authenticateStudent(db, "alice", "secret1", new Date(T0.getTime() + LOCK_MS))).toEqual({ ok: true, id: alice });
+  });
+
+  it("a successful login resets the failure count", async () => {
+    for (let i = 1; i < MAX_FAILED_LOGINS; i++) await authenticateStudent(db, "alice", "wrong", T0);
+    expect((await authenticateStudent(db, "alice", "secret1", T0)).ok).toBe(true);
+    for (let i = 1; i < MAX_FAILED_LOGINS; i++) await authenticateStudent(db, "alice", "wrong", T0);
+    expect((await authenticateStudent(db, "alice", "secret1", T0)).ok).toBe(true); // still not locked
+  });
+
+  it("parallel guesses cannot get past the limit", async () => {
+    const results = await Promise.all(Array.from({ length: MAX_FAILED_LOGINS + 3 }, () => authenticateStudent(db, "alice", "wrong", T0)));
+    expect(results.filter((r) => !r.ok && r.reason === "locked").length).toBeGreaterThanOrEqual(1);
+    expect((await authenticateStudent(db, "alice", "secret1", at(1))).ok).toBe(false);
+  });
+
+  it("resetting the password or unlocking lifts the lock", async () => {
+    for (let i = 0; i < MAX_FAILED_LOGINS; i++) await authenticateStudent(db, "alice", "wrong", T0);
+    await unlockStudent(db, alice);
+    expect((await authenticateStudent(db, "alice", "secret1", at(1))).ok).toBe(true);
+    for (let i = 0; i < MAX_FAILED_LOGINS; i++) await authenticateStudent(db, "alice", "wrong", T0);
+    await setStudentPassword(db, alice, "newpass1");
+    expect(await authenticateStudent(db, "alice", "newpass1", at(1))).toEqual({ ok: true, id: alice });
   });
   it("rejects duplicate usernames", async () => {
     await expect(createStudent(db, { username: "alice", displayName: "A2", password: "secret3" })).rejects.toThrow("已存在");
