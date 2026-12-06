@@ -188,6 +188,32 @@ describe("submitting and results", () => {
     await expect(getAttemptResult(db, bob, id)).rejects.toBeInstanceOf(AttemptError);
   });
 
+  it("results keep the answer key they were graded with after the admin edits the item", async () => {
+    const e = await startAttempt(db, alice, { paperId, mode: "exam" }, T0);
+    await saveResponse(db, alice, e, itemIds[0], { value: "B" }, at(1));
+    await submitAttempt(db, alice, e, at(2));
+    const p = await startAttempt(db, alice, { paperId, mode: "practice", partNumbers: [1] }, at(3));
+    await saveResponse(db, alice, p, itemIds[0], { value: "A" }, at(3));
+    await checkItems(db, alice, p, [itemIds[0]], at(4));
+
+    // Admin unpublishes, changes the key and explanation of item 1, republishes.
+    await setPaperStatus(db, paperId, "draft");
+    await updateItem(db, itemIds[0], { answer: { kind: "choice", correct: "C" }, explanation: "Cherries, actually." });
+    await setPaperStatus(db, paperId, "published");
+
+    const r = await getAttemptResult(db, alice, e);
+    expect(r.items[0]).toMatchObject({ status: "correct", score: 1, max: 1, correctAnswer: "B  banana", explanation: "Because bananas." });
+    expect(r.score).toBe(1);
+    const checked = (await getAttemptState(db, alice, p, at(5))).responses[itemIds[0]].checked;
+    expect(checked).toEqual({ status: "incorrect", correctAnswer: "B  banana", explanation: "Because bananas." });
+
+    // New attempts are graded against the new key.
+    const e2 = await startAttempt(db, alice, { paperId, mode: "exam" }, at(10));
+    await saveResponse(db, alice, e2, itemIds[0], { value: "C" }, at(11));
+    await submitAttempt(db, alice, e2, at(12));
+    expect((await getAttemptResult(db, alice, e2)).items[0]).toMatchObject({ status: "correct", correctAnswer: "C  cherry", explanation: "Cherries, actually." });
+  });
+
   it("retry wrong creates a practice attempt with only incorrect and unanswered objective items", async () => {
     const id = await startAttempt(db, alice, { paperId, mode: "exam" }, T0);
     await saveResponse(db, alice, id, itemIds[0], { value: "B" }, at(1));
@@ -212,6 +238,37 @@ describe("submitting and results", () => {
     await saveResponse(db, alice, id, itemIds[4], { value: "France" }, T0);
     await submitAttempt(db, alice, id, at(1));
     await expect(startRetry(db, alice, id, "wrong", at(2))).rejects.toThrow("没有错题");
+  });
+});
+
+describe("one open exam per paper", () => {
+  it("starting an exam again resumes the unfinished one with the same clock", async () => {
+    const e = await startAttempt(db, alice, { paperId, mode: "exam" }, T0);
+    expect(await startAttempt(db, alice, { paperId, mode: "exam" }, at(20))).toBe(e);
+    expect((await getAttemptState(db, alice, e, at(20))).deadlineAt).toEqual(at(60));
+    // Practice and other students are unaffected.
+    expect(await startAttempt(db, alice, { paperId, mode: "practice" }, at(20))).not.toBe(e);
+    expect(await startAttempt(db, bob, { paperId, mode: "exam" }, at(20))).not.toBe(e);
+  });
+
+  it("retry all of an exam joins the open exam instead of starting a second clock", async () => {
+    const first = await startAttempt(db, alice, { paperId, mode: "exam" }, T0);
+    await submitAttempt(db, alice, first, at(5));
+    const open = await startAttempt(db, alice, { paperId, mode: "exam" }, at(6));
+    expect(await startRetry(db, alice, first, "all", at(7))).toBe(open);
+  });
+
+  it("an expired open exam is submitted before a new one starts", async () => {
+    const e = await startAttempt(db, alice, { paperId, mode: "exam" }, T0);
+    await saveResponse(db, alice, e, itemIds[0], { value: "B" }, at(5));
+    const next = await startAttempt(db, alice, { paperId, mode: "exam" }, at(90));
+    expect(next).not.toBe(e);
+    expect(await getAttemptResult(db, alice, e)).toMatchObject({ submittedAt: at(60), score: 1 });
+  });
+
+  it("concurrent starts end up in the same exam", async () => {
+    const ids = await Promise.all([1, 2, 3].map(() => startAttempt(db, alice, { paperId, mode: "exam" }, T0)));
+    expect(new Set(ids).size).toBe(1);
   });
 });
 

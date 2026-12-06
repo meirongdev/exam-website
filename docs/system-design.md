@@ -225,7 +225,9 @@ Assignment(id, classId, testId|paperId|partIds[], mode: exam|practice, dueAt?)
 
 Attempt(id, studentId, paperId, mode, itemIds JSONB, retryOf?, startedAt, deadlineAt?,
         submittedAt?, score?, maxScore?)                         -- M2 已实现
-Response(attemptId, itemId, value, flagged, checked, status?, score?, updatedAt)   -- M2 已实现；写作批改字段在 M3 增加
+        -- 每个学生每份试卷最多一个未交卷的考试（部分唯一索引）
+Response(attemptId, itemId, value, flagged, checked, status?, score?,
+         maxScore?, correctAnswer?, explanation?, updatedAt)   -- M2 已实现；后三项为判分时的快照；写作批改字段在 M3 增加
 ```
 
 `answerKey` 示例：

@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull } from "drizzle-orm";
 import type { Db } from "@/db";
 import { attempts, papers, responses, tests } from "@/db/schema";
 import { answerBlockers } from "@/content/checks";
@@ -170,20 +170,53 @@ export async function startAttempt(
   return createAttempt(db, studentId, paper, input.mode, itemIds, null, now);
 }
 
+/** The student's unsubmitted exam on this paper, if any (at most one, enforced by a unique index). */
+async function openExam(db: Db, studentId: number, paperId: number): Promise<AttemptRow | undefined> {
+  const [a] = await db
+    .select()
+    .from(attempts)
+    .where(and(eq(attempts.studentId, studentId), eq(attempts.paperId, paperId), eq(attempts.mode, "exam"), isNull(attempts.submittedAt)));
+  return a;
+}
+
+function isUniqueViolation(e: unknown): boolean {
+  for (let x: unknown = e; x; x = (x as { cause?: unknown }).cause) {
+    if ((x as { code?: unknown }).code === "23505") return true;
+  }
+  return false;
+}
+
+/**
+ * Creates an attempt. An exam never runs twice at once: if the student already has an
+ * unfinished exam on this paper, that one is returned (same clock), unless it has expired,
+ * in which case it is submitted first and a fresh exam starts.
+ */
 async function createAttempt(db: Db, studentId: number, paper: PaperRow, mode: Mode, itemIds: number[], retryOf: number | null, now: Date) {
-  const [row] = await db
-    .insert(attempts)
-    .values({
-      studentId,
-      paperId: paper.id,
-      mode,
-      itemIds,
-      retryOf,
-      startedAt: now,
-      deadlineAt: mode === "exam" ? new Date(now.getTime() + paper.durationMin * 60_000) : null,
-    })
-    .returning({ id: attempts.id });
-  return row.id;
+  if (mode === "exam") {
+    const open = await openExam(db, studentId, paper.id);
+    if (open && !isExpired(open, now)) return open.id;
+    if (open) await submitAttempt(db, studentId, open.id, now);
+  }
+  try {
+    const [row] = await db
+      .insert(attempts)
+      .values({
+        studentId,
+        paperId: paper.id,
+        mode,
+        itemIds,
+        retryOf,
+        startedAt: now,
+        deadlineAt: mode === "exam" ? new Date(now.getTime() + paper.durationMin * 60_000) : null,
+      })
+      .returning({ id: attempts.id });
+    return row.id;
+  } catch (e) {
+    // Two starts raced; the other one won. Join it.
+    const open = mode === "exam" && isUniqueViolation(e) ? await openExam(db, studentId, paper.id) : undefined;
+    if (open) return open.id;
+    throw e;
+  }
 }
 
 /** Start a new attempt from an earlier one: only the wrong items (practice), or everything again (same mode). */
@@ -238,7 +271,7 @@ export async function getAttemptState(db: Db, studentId: number, attemptId: numb
     out[r.itemId] = {
       value: r.value,
       flagged: r.flagged,
-      checked: r.checked && x && r.status ? checkResult(x.item, x.part, r.status) : null,
+      checked: r.checked && x && r.status ? checkResultOf(r, x.item, x.part, r.status) : null,
     };
   }
   return {
@@ -253,7 +286,23 @@ export async function getAttemptState(db: Db, studentId: number, attemptId: numb
   };
 }
 
-function checkResult(item: ItemRow, part: PartRow, status: ItemResult["status"]): CheckResult {
+/** What gets frozen into a response when it is graded. */
+function gradedSnapshot(item: ItemRow, part: PartRow, result: ItemResult): Partial<ResponseRow> {
+  return {
+    status: result.status,
+    score: result.score,
+    maxScore: result.max,
+    correctAnswer: displayAnswer(item, part),
+    explanation: item.explanation,
+  };
+}
+
+/**
+ * Answer and explanation as they were when this response was graded. Rows graded before
+ * snapshots existed (maxScore is null) fall back to the current item.
+ */
+function checkResultOf(r: ResponseRow | undefined, item: ItemRow, part: PartRow, status: ItemResult["status"]): CheckResult {
+  if (r && r.maxScore != null) return { status, correctAnswer: r.correctAnswer, explanation: r.explanation };
   return { status, correctAnswer: displayAnswer(item, part), explanation: item.explanation };
 }
 
@@ -311,8 +360,9 @@ export async function checkItems(
   for (const { item, part } of scope) {
     const r = rows.find((x) => x.itemId === item.id);
     const result = gradeItem(item, r?.value);
-    await upsertResponse(db, attemptId, item.id, { checked: true, status: result.status, score: result.score }, now);
-    out[item.id] = checkResult(item, part, result.status);
+    const snap = gradedSnapshot(item, part, result);
+    await upsertResponse(db, attemptId, item.id, { checked: true, ...snap }, now);
+    out[item.id] = { status: result.status, correctAnswer: snap.correctAnswer ?? null, explanation: snap.explanation ?? null };
   }
   return out;
 }
@@ -323,11 +373,11 @@ export async function submitAttempt(db: Db, studentId: number, attemptId: number
   const { paper } = await loadPaper(db, a.paperId);
   const rows = await db.select().from(responses).where(eq(responses.attemptId, attemptId));
   const results: ItemResult[] = [];
-  for (const { item } of itemsInScope(paper, a.itemIds)) {
+  for (const { item, part } of itemsInScope(paper, a.itemIds)) {
     const r = rows.find((x) => x.itemId === item.id);
     const result = gradeItem(item, r?.value);
     results.push(result);
-    await upsertResponse(db, attemptId, item.id, { status: result.status, score: result.score }, now);
+    await upsertResponse(db, attemptId, item.id, gradedSnapshot(item, part, result), now);
   }
   const summary = summarize(results);
   // An exam submitted late (auto-submit on load) is stamped at its deadline.
@@ -398,6 +448,7 @@ export async function getAttemptResult(db: Db, studentId: number, attemptId: num
   const items: ResultItem[] = itemsInScope(paper, a.itemIds).map(({ item, part }) => {
     const r = rows.find((x) => x.itemId === item.id);
     const status = r?.status ?? "unanswered";
+    const graded = checkResultOf(r, item, part, status);
     return {
       itemId: item.id,
       number: item.number,
@@ -408,9 +459,9 @@ export async function getAttemptResult(db: Db, studentId: number, attemptId: num
       yourAnswer: displayValue(item, part, r?.value ?? null),
       status,
       score: r?.score ?? 0,
-      max: item.prompt.type === "writing" ? 0 : item.points,
-      correctAnswer: displayAnswer(item, part),
-      explanation: item.explanation,
+      max: r?.maxScore ?? (item.prompt.type === "writing" ? 0 : item.points),
+      correctAnswer: graded.correctAnswer,
+      explanation: graded.explanation,
     };
   });
   const partNumbers = [...new Set(items.map((i) => i.part))];

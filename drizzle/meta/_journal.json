@@ -15,6 +15,13 @@
       "when": 1796533784046,
       "tag": "0001_students_attempts",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1796534875307,
+      "tag": "0002_attempt_snapshots",
+      "breakpoints": true
     }
   ]
 }

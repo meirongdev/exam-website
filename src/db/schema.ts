@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import { boolean, integer, jsonb, pgTable, primaryKey, serial, text, timestamp, uniqueIndex } from "drizzle-orm/pg-core";
 import type {
   AnswerKey,
@@ -93,22 +94,29 @@ export const students = pgTable("students", {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
-export const attempts = pgTable("attempts", {
-  id: serial("id").primaryKey(),
-  studentId: integer("student_id").notNull().references(() => students.id, { onDelete: "cascade" }),
-  paperId: integer("paper_id").notNull().references(() => papers.id, { onDelete: "cascade" }),
-  mode: text("mode").$type<"exam" | "practice">().notNull(),
-  /** Items in this attempt, in order (whole paper, chosen parts, or wrong items of an earlier attempt). */
-  itemIds: jsonb("item_ids").$type<number[]>().notNull(),
-  /** The attempt this one redoes, if any. */
-  retryOf: integer("retry_of"),
-  startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(),
-  /** Exam mode only: answers after this moment are not accepted. */
-  deadlineAt: timestamp("deadline_at", { withTimezone: true }),
-  submittedAt: timestamp("submitted_at", { withTimezone: true }),
-  score: integer("score"),
-  maxScore: integer("max_score"),
-});
+export const attempts = pgTable(
+  "attempts",
+  {
+    id: serial("id").primaryKey(),
+    studentId: integer("student_id").notNull().references(() => students.id, { onDelete: "cascade" }),
+    paperId: integer("paper_id").notNull().references(() => papers.id, { onDelete: "cascade" }),
+    mode: text("mode").$type<"exam" | "practice">().notNull(),
+    /** Items in this attempt, in order (whole paper, chosen parts, or wrong items of an earlier attempt). */
+    itemIds: jsonb("item_ids").$type<number[]>().notNull(),
+    /** The attempt this one redoes, if any. */
+    retryOf: integer("retry_of"),
+    startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(),
+    /** Exam mode only: answers after this moment are not accepted. */
+    deadlineAt: timestamp("deadline_at", { withTimezone: true }),
+    submittedAt: timestamp("submitted_at", { withTimezone: true }),
+    score: integer("score"),
+    maxScore: integer("max_score"),
+  },
+  (t) => [
+    // At most one unsubmitted exam per student and paper, so a second tab cannot restart the clock.
+    uniqueIndex("attempts_one_open_exam").on(t.studentId, t.paperId).where(sql`${t.mode} = 'exam' and ${t.submittedAt} is null`),
+  ],
+);
 
 export const responses = pgTable(
   "responses",
@@ -121,6 +129,13 @@ export const responses = pgTable(
     checked: boolean("checked").notNull().default(false),
     status: text("status").$type<"correct" | "incorrect" | "unanswered" | "manual">(),
     score: integer("score"),
+    /**
+     * Snapshot taken when the item is graded (practice check or submit), so results keep
+     * showing the key they were graded against even if the admin later edits the item.
+     */
+    maxScore: integer("max_score"),
+    correctAnswer: text("correct_answer"),
+    explanation: text("explanation"),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [primaryKey({ columns: [t.attemptId, t.itemId] })],
