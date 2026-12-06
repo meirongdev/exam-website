@@ -106,7 +106,7 @@ git add .data/pglite .data/assets materials
 COMMIT_DATA=1 git commit -m "Update exam data: …"
 ```
 
-没有 `COMMIT_DATA=1`，pre-commit 会拒绝 `.data/pglite`（`.data/assets` 和 `materials/*/*.json` 不需要）。数据库快照是二进制目录，每次提交都会让仓库变大一些，所以不要频繁提交；以后可以改成只导出试卷内容再在启动时导入（目前没有做）。
+没有 `COMMIT_DATA=1`，pre-commit 会拒绝 `.data/pglite`（`.data/assets` 和 `materials/*/*.json` 不需要）。git 不保存空目录，而 PostgreSQL 的数据目录需要十几个空目录，所以 `src/db/pglite-dirs.ts` 会在打开数据库前把它们补齐（有回归测试），不要手工处理。数据库快照是二进制目录，每次提交都会让仓库变大一些，所以不要频繁提交；以后可以改成只导出试卷内容再在启动时导入（目前没有做）。
 
 **原始 PDF 和音频**不进 git。需要带到别的机器（比如要重新识别、重新裁图）时，单独打包：
 

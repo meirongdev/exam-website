@@ -5,6 +5,7 @@ import { drizzle as drizzlePglite } from "drizzle-orm/pglite";
 import { migrate as migratePglite } from "drizzle-orm/pglite/migrator";
 import { PGlite } from "@electric-sql/pglite";
 import { Pool } from "pg";
+import { restoreEmptyPgliteDirs } from "./pglite-dirs";
 import * as schema from "./schema";
 
 /**
@@ -28,6 +29,7 @@ async function connect(): Promise<Db> {
   }
   const dir = process.env.PGLITE_DIR ?? path.join(process.cwd(), ".data", "pglite");
   fs.mkdirSync(path.dirname(dir), { recursive: true });
+  restoreEmptyPgliteDirs(dir); // a snapshot restored from git has lost its empty directories
   const client = new PGlite(dir);
   const db = drizzlePglite(client, { schema });
   await migratePglite(db, { migrationsFolder: MIGRATIONS });

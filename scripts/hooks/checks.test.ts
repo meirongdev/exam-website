@@ -90,8 +90,9 @@ describe("checkPaths", () => {
   it("takes the database snapshot only when the commit asks for it", () => {
     const db = added(".data/pglite/PG_VERSION", ".data/pglite/base/5/1255");
     const refused = checkPaths(db);
-    expect(refused).toHaveLength(2);
+    expect(refused).toHaveLength(1); // one message, however many snapshot files are staged
     expect(refused[0].message).toContain("COMMIT_DATA=1");
+    expect(refused[0].message).toContain("2 个文件");
     expect(checkPaths(db, { allowDatabaseSnapshot: true })).toEqual([]);
     expect(checkPaths([{ status: "A", path: ".data/pglite/pg_wal/000000010000000000000001", size: MAX_FILE_BYTES * 16 }], { allowDatabaseSnapshot: true })).toEqual([]);
   });

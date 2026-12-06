@@ -91,15 +91,11 @@ const BLOCKED_PATHS: { matches: (path: string) => boolean; reason: string }[] = 
 
 export function checkPaths(files: StagedFile[], options: PathOptions = {}): Problem[] {
   const problems: Problem[] = [];
+  const snapshotFiles: string[] = [];
   for (const file of files.filter(isPresent)) {
     if (TRACKED_CONTENT.some((re) => re.test(file.path)) && !MEDIA.test(file.path)) continue; // audio and PDFs never
     if (DATABASE_SNAPSHOT.test(file.path)) {
-      if (!options.allowDatabaseSnapshot) {
-        problems.push({
-          check: "paths",
-          message: `${file.path}：数据库快照里可能有学生账号和作答记录，默认不提交。确认只含试卷内容、确实要更新快照时用 COMMIT_DATA=1 git commit`,
-        });
-      }
+      if (!options.allowDatabaseSnapshot) snapshotFiles.push(file.path);
       continue;
     }
     const rule = BLOCKED_PATHS.find((r) => r.matches(file.path));
@@ -108,6 +104,12 @@ export function checkPaths(files: StagedFile[], options: PathOptions = {}): Prob
       const mb = (file.size / 1024 / 1024).toFixed(1);
       problems.push({ check: "paths", message: `${file.path}：${mb} MB，超过 ${MAX_FILE_BYTES / 1024 / 1024} MB 上限` });
     }
+  }
+  if (snapshotFiles.length) {
+    problems.push({
+      check: "paths",
+      message: `.data/pglite（${snapshotFiles.length} 个文件，如 ${snapshotFiles[0]}）：数据库快照里可能有学生账号和作答记录，默认不提交。先用 pnpm db:counts 确认只含试卷内容，确实要更新快照时用 COMMIT_DATA=1 git commit`,
+    });
   }
   return problems;
 }
