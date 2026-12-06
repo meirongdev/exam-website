@@ -4,6 +4,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import { z } from "zod";
 import type { RenderedPage } from "./render";
+import { KeySheet } from "./key";
 import {
   ANSWER_KIND_FOR_TYPE,
   ItemType,
@@ -145,6 +146,15 @@ export async function extractPart(
       text: `Extract ${spec.paper === "listening" ? "Listening" : "Reading and Writing"} Part ${spec.part}, questions ${spec.firstQuestion}–${spec.lastQuestion}.`,
     },
   ]);
+}
+
+/** Read a printed answer key. Validated again by applyKey before it touches a draft. */
+export async function extractKeySheet(client: Anthropic, pages: RenderedPage[]): Promise<KeySheet> {
+  const sheet = await parseCall(client, KeySheet, prompt("extract-key"), [
+    ...imageBlocks(pages),
+    { type: "text", text: "Transcribe this answer key." },
+  ]);
+  return KeySheet.parse(sheet);
 }
 
 /** Independent answering pass for reading parts. Results are suggestions only. */

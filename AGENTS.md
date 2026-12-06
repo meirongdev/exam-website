@@ -120,6 +120,7 @@ pnpm lint          # 代码检查
 pnpm typecheck     # 类型检查（先生成 Next 路由类型）
 pnpm ingest --pdf materials/<slug>/source/test.pdf --slug <slug> --title <标题>     # 用 Claude 识别并导入（需 ANTHROPIC_API_KEY），草稿写到 materials/<slug>/test.json
 pnpm ingest --pdf materials/<slug>/source/test.pdf --document materials/<slug>/test.json  # 导入已有 test.json，不调用 Claude
+pnpm apply-key --document materials/<slug>/test.json --key materials/<slug>/source/key.pdf   # 用答案键 PDF 填答案（answer_key；与 AI 建议不一致的题会被标记复核）；--sheet key.json 不调用 Claude
 pnpm db:generate   # 修改 src/db/schema.ts 后生成迁移
 pnpm db:migrate    # 对 DATABASE_URL 执行迁移（生产 initContainer）
 ```

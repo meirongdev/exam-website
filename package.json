@@ -11,6 +11,7 @@
     "typecheck": "next typegen && tsc --noEmit",
     "test": "vitest run",
     "ingest": "tsx scripts/ingest.ts",
+    "apply-key": "tsx scripts/apply-key.ts",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "tsx scripts/migrate.ts",
     "test:e2e": "playwright test"
