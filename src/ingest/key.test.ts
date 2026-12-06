@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyKey, inferFormat, KEY_CONFLICT_NOTE, KeySheet } from "./key";
+import { applyKey, expandOptionalText, inferFormat, KEY_CONFLICT_NOTE, KeySheet } from "./key";
 import { Item, type TestDocumentInput } from "@/schema/content";
 
 const opts = (...keys: string[]) => keys.map((key) => ({ key, text: key.toLowerCase() }));
@@ -166,6 +166,35 @@ describe("applyKey", () => {
     const before = JSON.stringify(d);
     applyKey(d, sheet());
     expect(JSON.stringify(d)).toBe(before);
+  });
+});
+
+describe("expandOptionalText", () => {
+  it.each([
+    ["(al)though", ["although", "though"]],
+    ["a (big) house", ["a big house", "a house"]],
+    ["(the) (old) bus", ["the old bus", "the bus", "old bus", "bus"]],
+    ["museum", ["museum"]],
+    ["  twenty past four ", ["twenty past four"]],
+  ])("%s → %j", (printed, accepted) => {
+    expect([...expandOptionalText(printed)].sort()).toEqual([...accepted].sort());
+  });
+
+  it("never leaves brackets or empty answers behind", () => {
+    expect(expandOptionalText("(oops")).toEqual(["(oops"]);
+    expect(expandOptionalText("()")).toEqual([]);
+  });
+
+  it("is applied to typed answers, so the student's spelling is accepted and an AI suggestion is not flagged", () => {
+    const d = draft();
+    const gapItem = d.papers[0].parts.find((p) => p.number === 5)!.items[0];
+    gapItem.answer = { kind: "text", accepted: ["although", "though"], format: "word" };
+    gapItem.answerSource = "ai_suggested";
+    const s = sheet();
+    s.papers[0].answers = s.papers[0].answers.map((a) => (a.number === 25 ? { number: 25, accepted: ["but", "(al)though"] } : a));
+    const { doc, changes } = applyKey(d, s);
+    expect(item(doc, "reading_writing", 25).answer).toEqual({ kind: "text", accepted: ["but", "although", "though"], format: "word" });
+    expect(changes.find((c) => c.item === 25)?.conflict).toBe(false);
   });
 });
 

@@ -1,0 +1,24 @@
+#!/bin/sh
+# 1. scripts/check-staged.ts: blocked paths, key-shaped strings, and the AGENTS.md rules
+#    (migrations, tests, lockfile) — no extra tools needed.
+# 2. gitleaks on the staged diff (config: .gitleaks.toml). Required: without it the hook
+#    refuses to commit rather than silently skipping the scan.
+cd "$(git rev-parse --show-toplevel)" || exit 1
+command -v pnpm >/dev/null 2>&1 || { echo "pre-commit: pnpm not found in PATH" >&2; exit 1; }
+
+pnpm exec tsx scripts/check-staged.ts || exit 1
+
+if ! command -v gitleaks >/dev/null 2>&1; then
+  echo "pre-commit: 未安装 gitleaks，无法扫描暂存内容里的密钥。请先安装：brew install gitleaks" >&2
+  exit 1
+fi
+if ! gitleaks git --staged --config .gitleaks.toml --redact --no-banner --no-color --log-level warn -v; then
+  cat >&2 <<'MSG'
+
+✗ gitleaks 在暂存内容里发现疑似密钥（上面的值已隐藏）。
+  - 把它从暂存区移除，改用环境变量；密钥只放 shell 环境或被 git 忽略的文件。
+  - 如果这个密钥曾经被提交、推送或贴到别处，视为已泄露，先到发放处轮换。
+  - 确认是误报：在该行末尾加 `# gitleaks:allow`，或把指纹加进 .gitleaksignore。不要放宽 .gitleaks.toml 的规则。
+MSG
+  exit 1
+fi

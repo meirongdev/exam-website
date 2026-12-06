@@ -12,7 +12,7 @@ import {
 /**
  * Applying a printed answer key ("Test N answer key and transcript") to a
  * draft TestDocument. Pure functions — no IO. The key sheet itself comes from
- * Claude (see extractKeySheet in ./claude.ts) or a hand-written key.json.
+ * the model (see extractKeySheet in ./extract.ts) or a hand-written key.json.
  *
  * Answers taken from the key get answerSource = "answer_key". Where the key
  * disagrees with an earlier AI suggestion the item is flagged for review, so a
@@ -71,6 +71,23 @@ export function inferFormat(item: Item, accepted: string[]): TextFormat {
   return "word";
 }
 
+/**
+ * Answer keys print optional letters or words in brackets: "(al)though", "a (big) house".
+ * A student never types the brackets, so each such answer is accepted both with and without
+ * the bracketed text. Done here, not by the model, so a literal "(al)though" can never become
+ * the accepted answer.
+ */
+export function expandOptionalText(answer: string): string[] {
+  const tidy = (s: string) => s.replace(/\s+/g, " ").trim();
+  const open = answer.indexOf("(");
+  const close = open < 0 ? -1 : answer.indexOf(")", open);
+  if (open < 0 || close < 0) return [tidy(answer)].filter(Boolean);
+  const before = answer.slice(0, open);
+  const after = answer.slice(close + 1);
+  const inner = answer.slice(open + 1, close);
+  return [...new Set([...expandOptionalText(before + inner + after), ...expandOptionalText(before + after)])];
+}
+
 function sameAnswer(a: AnswerKey | null, b: AnswerKey): boolean {
   if (!a || a.kind !== b.kind) return false;
   if (a.kind === "choice" && b.kind === "choice") return a.correct === b.correct;
@@ -99,7 +116,7 @@ function keyAnswer(item: Item, accepted: string[]): AnswerKey | string {
     return { kind: "choice", correct: v };
   }
   if (kind === "text") {
-    const uniq = [...new Set(accepted.map((a) => a.trim()))];
+    const uniq = [...new Set(accepted.flatMap(expandOptionalText))];
     return { kind: "text", accepted: uniq, format: inferFormat(item, uniq) };
   }
   return "writing tasks take a model answer, not an answer";

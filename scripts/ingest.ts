@@ -2,23 +2,24 @@
  * Import a scanned test PDF.
  *
  *   pnpm ingest --pdf materials/ket-test-1/source/test.pdf --slug ket-test-1 --title "KET Test 1"
- *       Renders pages, asks Claude to extract every part and suggest reading
+ *       Renders pages, asks the configured model (LLM_BASE_URL / LLM_MODEL / LLM_API_KEY,
+ *       any OpenAI-compatible endpoint) to extract every part and suggest reading
  *       answers, saves the draft to materials/<slug>/test.json, then loads it.
  *
  *   pnpm ingest --pdf materials/ket-test-1/source/test.pdf --document materials/ket-test-1/test.json
- *       Loads an existing (possibly hand-edited) draft without calling Claude.
+ *       Loads an existing (possibly hand-edited) draft without calling the model.
  *
  * Local dev uses PGlite: stop `pnpm dev` first (single-process database).
  */
 import fs from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
-import Anthropic from "@anthropic-ai/sdk";
 import { getDb } from "@/db";
 import { checkPaper } from "@/content/checks";
 import { documentCrops, renderCrop } from "@/content/crops";
 import { insertTestDocument, TestExistsError, testSlugExists, type PageAsset } from "@/content/repository";
-import { extractTest } from "@/ingest/claude";
+import { extractTest } from "@/ingest/extract";
+import { createLlmClientFromEnv } from "@/ingest/llm";
 import { renderPdf } from "@/ingest/render";
 import { TestDocument } from "@/schema/content";
 import { removeAssetDir, writeAsset } from "@/storage/assets";
@@ -51,8 +52,9 @@ let raw: unknown;
 if (args.document) {
   raw = JSON.parse(fs.readFileSync(args.document, "utf8"));
 } else {
-  if (!args.slug || !args.title) fail("--slug and --title are required when extracting with Claude");
-  const client = new Anthropic();
+  if (!args.slug || !args.title) fail("--slug and --title are required when extracting with the model");
+  const client = createLlmClientFromEnv();
+  console.log(`  model: ${client.description}`);
   raw = await extractTest(client, pages, {
     slug: args.slug,
     title: args.title,

@@ -124,7 +124,7 @@ A2 Key（2020 版）结构，与样卷 Test 1 一致：
                                        │
               ┌────────────────────────┴───────────┐
               │ 导入 CLI（本地运行：pnpm ingest <目录>）│
-              │ PDF→图片 → Claude 视觉识别 → 校验      │
+              │ PDF→图片 → 多模态模型识别 → 校验      │
               │ → 草稿入库 → 裁剪图片 → 音频分段        │
               └────────────────────────────────────┘
 ```
@@ -135,7 +135,7 @@ A2 Key（2020 版）结构，与样卷 Test 1 一致：
 | 数据库 | PostgreSQL + Drizzle ORM；本地开发/测试用 PGlite（进程内 Postgres，无需服务） | 关系清晰（卷/Part/题/作答）；JSONB 存题型特有字段；纯 JS 驱动，无原生二进制，amd64/arm64 通用 |
 | 校验 | Zod | 题目 schema 唯一来源，识别结果、API、前端共用 |
 | 存储 | PVC 挂载到 `/data/assets`，通过存储接口封装，需要时可换 MinIO/S3 | 用户少，无需 CDN；**图片/音频经 Next.js 鉴权后才返回**，版权素材不会被直链访问 |
-| 识别 | Claude 多模态模型（当前最强型号）+ 结构化输出 | 扫描件无文字层；需理解 KET 版式并输出结构化 JSON |
+| 识别 | 自托管多模态模型（Qwen-VL 系），OpenAI 兼容接口，JSON schema 约束输出 + Zod 校验 | 扫描件无文字层；需理解 KET 版式并输出结构化 JSON；版权素材不出本地网络 |
 | PDF 渲染 | pdftoppm（poppler）或 pdf.js | 页面转 PNG |
 | 导入执行 | CLI（`pnpm ingest <目录>`）：在 Mac 上读取微盘文件夹，经 `kubectl port-forward` 连接集群数据库并上传资源；或打包素材后以 k8s Job 运行；无需队列 | 导入是低频任务；审核编辑仍在网站后台完成 |
 | 登录 | Auth.js：管理员（你）邮箱登录；学生账号由管理员创建（用户名 + 密码），不开放注册 | 个人网站、用户少；学生可能是未成年人，不采集非必要信息 |
@@ -169,7 +169,7 @@ A2 Key（2020 版）结构，与样卷 Test 1 一致：
 | 原生依赖 | `sharp`（裁图）有 amd64/arm64 预编译包；`mupdf`（PDF 渲染）与 PGlite 为 WASM，无架构限制 |
 | 清单 | `deploy/k8s/`：Kustomize（`base/` + `overlays/homelab/`），由现有 GitOps 同步；镜像 tag 用 git SHA，不用 `latest` |
 | 数据库 | 在已有 PostgreSQL 中建 `exam` 库与专用最小权限账号；连接串放 Secret |
-| 配置 | `ConfigMap`：站点 URL 等；`Secret`：`DATABASE_URL`、`AUTH_SECRET`、`ANTHROPIC_API_KEY`，按集群现有方式加密管理，**明文密钥不进仓库** |
+| 配置 | `ConfigMap`：站点 URL 等；`Secret`：`DATABASE_URL`、`AUTH_SECRET`（识别在本地运行；若以 k8s Job 导入，再加 `LLM_BASE_URL`、`LLM_MODEL`、`LLM_API_KEY`），按集群现有方式加密管理，**明文密钥不进仓库** |
 | 存储 | `exam-assets` PVC 使用 Longhorn RWX 或 NFS StorageClass → app 可多副本、可跨节点漂移 |
 | Ingress | Traefik `Ingress` + cert-manager 注解；外网经现有 Cloudflare Tunnel 暴露。可选：Cloudflare Access 作为额外一层登录保护 |
 | 迁移 | `initContainer` 执行 `pnpm db:migrate`（drizzle 迁移，记录在 `__drizzle_migrations` 表，已执行的不会重复） |
@@ -182,10 +182,10 @@ A2 Key（2020 版）结构，与样卷 Test 1 一致：
 ```
 Test.pdf ──▶ ① 渲染页面 PNG（200 dpi）
              ② 版面切分：按 "PART n / QUESTIONS a–b" 识别 Part 边界
-             ③ 每个 Part 调一次 Claude（附该 Part 的页面图 + 对应题型的 JSON schema + KET 题型说明）
+             ③ 每个 Part 调一次模型（附该 Part 的页面图 + 对应题型的 JSON schema + KET 题型说明）
              ④ 输出：题干、选项、示例题、图片区域坐标（bbox）
              ⑤ 按 bbox 裁剪图片（告示、听力选图、写作看图）→ 资源卷
-             ⑥ 另一次独立调用让 Claude 作答阅读题 → 作为“建议答案”（answerSource = ai_suggested）
+             ⑥ 另一次独立调用让模型作答阅读题 → 作为“建议答案”（answerSource = ai_suggested）
              ⑦ Zod 校验 + 一致性检查 → 草稿入库，问题项标记 needsReview
 （可选）答案键文件 ──▶ 识别后覆盖建议答案（answerSource = answer_key）
 （可选）音频文件 ────▶ 后台为对应 Listening Part 上传/绑定

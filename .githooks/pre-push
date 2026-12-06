@@ -1,0 +1,19 @@
+#!/bin/sh
+# Runs `pnpm check` before pushing: gitleaks over the whole git history (catches commits made
+# with --no-verify), lint, typecheck, unit tests and the migration check.
+cd "$(git rev-parse --show-toplevel)" || exit 1
+
+# Nothing to verify when only deleting remote refs.
+pushing=0
+while read -r _local_ref local_sha _remote_ref _remote_sha; do
+  case "$local_sha" in *[!0]*) pushing=1 ;; esac
+done
+[ "$pushing" = 1 ] || exit 0
+
+command -v pnpm >/dev/null 2>&1 || { echo "pre-push: pnpm not found in PATH" >&2; exit 1; }
+
+if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+  echo "pre-push: 工作区有未提交的改动，下面检查的是工作区，不是待推送的提交。" >&2
+fi
+
+exec pnpm check

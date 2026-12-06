@@ -1,0 +1,19 @@
+title = "exam-website gitleaks config"
+
+# Keep every built-in rule (GitHub/AWS/Anthropic/… tokens, private keys, generic API keys)
+# and add what the defaults miss.
+[extend]
+useDefault = true
+
+# LiteLLM virtual keys and other OpenAI-compatible gateway keys look like "sk-" + ~22
+# characters. The built-in generic rule only fires when a word like KEY or TOKEN sits next to
+# the value, so a bare `const k = "sk-…"` would slip through.
+[[rules]]
+id = "llm-gateway-api-key"
+description = "OpenAI-compatible / LiteLLM API key (sk-…)"
+regex = '''\bsk-[A-Za-z0-9_-]{20,}'''
+entropy = 3.0
+keywords = ["sk-"]
+
+# False positives: prefer `# gitleaks:allow` on the line, or a fingerprint in .gitleaksignore,
+# over widening an allowlist. Never allowlist a real key — rotate it instead.

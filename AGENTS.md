@@ -39,7 +39,7 @@
 - 样式：Tailwind CSS
 - 数学公式渲染：KaTeX
 - 数据校验：Zod（题目 schema 唯一来源，前后端共用）
-- 扫描识别：多模态 LLM（如 Claude）直接从图片中提取结构化题目；必要时辅以 OCR
+- 扫描识别：自托管的多模态 LLM（Qwen-VL 系），经 OpenAI 兼容接口（`src/ingest/llm.ts`）直接从图片中提取结构化题目；必要时辅以 OCR。素材受版权保护，识别不把原图发给第三方云服务
 - 测试：Vitest（单元）+ Playwright（端到端）
 - 包管理：pnpm
 
@@ -91,6 +91,7 @@ materials/       # 原始资料与抽取结果，每套题一个目录（git 忽
 - 保留每道题与原始扫描页的对应关系，审核界面应并排展示原图与识别结果。
 - 本地素材没有答案键：模型可以给出建议答案（`answerSource: ai_suggested`），但**必须经管理员逐题确认后才能发布**；未确认的建议答案永远不能用于判分。听力题无音频，答案只能人工填写。
 - 调用 LLM 的 prompt 放在独立文件中维护，不要散落在业务代码里。
+- 模型只经 `src/ingest/llm.ts` 调用（端点、模型名、密钥全部来自环境变量）；不要在管线里直接依赖某家厂商的 SDK，也不要在代码里写死模型名或网关地址。模型输出一律过 Zod 校验，不信任原始回复。
 - 新增或修改识别逻辑时，用 `tests/fixtures/` 中的样例回归验证。
 
 ## 用户体验要求
@@ -116,11 +117,15 @@ pnpm dev           # 本地开发（需要 .env.local，参考 .env.example）
 pnpm build         # 生产构建（standalone 输出）
 pnpm test          # 单元测试（Vitest）
 pnpm test:e2e      # 端到端测试（Playwright；使用 .data/e2e 下的独立数据库与合成数据）
+pnpm demo          # 用合成数据（.data/demo，每次重建）启动演示并打印账号；详见 docs/local-dev.md
 pnpm lint          # 代码检查
 pnpm typecheck     # 类型检查（先生成 Next 路由类型）
-pnpm ingest --pdf materials/<slug>/source/test.pdf --slug <slug> --title <标题>     # 用 Claude 识别并导入（需 ANTHROPIC_API_KEY），草稿写到 materials/<slug>/test.json
-pnpm ingest --pdf materials/<slug>/source/test.pdf --document materials/<slug>/test.json  # 导入已有 test.json，不调用 Claude
-pnpm apply-key --document materials/<slug>/test.json --key materials/<slug>/source/key.pdf   # 用答案键 PDF 填答案（answer_key；与 AI 建议不一致的题会被标记复核）；--sheet key.json 不调用 Claude
+pnpm check         # gitleaks 历史扫描 + lint + typecheck + 单元测试 + 迁移一致性检查（pre-push hook 运行的就是它）
+pnpm secrets       # 只跑 gitleaks，扫描整个 git 历史（需要 brew install gitleaks；配置见 .gitleaks.toml）
+pnpm ingest --pdf materials/<slug>/source/test.pdf --slug <slug> --title <标题>     # 用多模态模型识别并导入（需环境变量 LLM_BASE_URL、LLM_MODEL，可选 LLM_API_KEY），草稿写到 materials/<slug>/test.json
+pnpm ingest --pdf materials/<slug>/source/test.pdf --document materials/<slug>/test.json  # 导入已有 test.json，不调用模型
+pnpm apply-key --document materials/<slug>/test.json --key materials/<slug>/source/key.pdf   # 用答案键 PDF 填答案（answer_key；与 AI 建议不一致的题会被标记复核）；--sheet key.json 不调用模型
+pnpm sync-keys [--write] [--publish] [slug…]   # 把 test.json 里来自答案键的答案写进已导入的试卷（不重导）；--publish 发布没有阻塞项的试卷；停掉 pnpm dev 后运行
 pnpm db:generate   # 修改 src/db/schema.ts 后生成迁移
 pnpm db:migrate    # 对 DATABASE_URL 执行迁移（生产 initContainer）
 ```
@@ -131,6 +136,7 @@ pnpm db:migrate    # 对 DATABASE_URL 执行迁移（生产 initContainer）
 
 - 改动前先阅读相关 schema 与判分代码；改动后运行 `pnpm typecheck`、`pnpm lint`、`pnpm test`，并如实报告结果。
 - 涉及判分或 schema 的改动必须附带测试。
+- 仓库带 git hooks（`.githooks/`，`pnpm install` 时由 `prepare` 启用）：pre-commit 检查暂存内容（拦截 `materials/`、`.data/`、`.env*`、PDF/音频、`scripts/tmp-*`，并用 gitleaks 扫描暂存 diff 里的密钥，未安装 gitleaks 时拒绝提交；`src/db/schema.ts` 须带迁移、`src/grading|schema` 须带测试、依赖变更须带 lockfile）；pre-push 运行 `pnpm check`（含整个历史的 gitleaks 扫描）。发现密钥时从暂存区移除并视为已泄露、先轮换，误报用行尾 `# gitleaks:allow` 或 `.gitleaksignore`，不要放宽 `.gitleaks.toml`。被拦截时先修问题，不要用 `--no-verify` 绕过；迁移/测试/lockfile 三类规则确实不适用时用 `SKIP_CHECKS=migration,tests,lockfile`。
 - 保持改动小而聚焦；不要顺手重构无关代码。
 - 不要提交真实学生数据或受版权保护的内容（`materials/` 下除 README 外的一切、`.data/`）；测试使用自制合成数据（见 `tests/e2e/seed.ts`）。
 - 构建产物不得包含 `.data/` 或 `materials/`（`next.config.ts` 的 `outputFileTracingExcludes` 已排除，文件系统调用带 `turbopackIgnore`）；改动存储相关代码后检查 `.next/standalone`。

@@ -1,7 +1,7 @@
 /**
- * Seeds an isolated database for end-to-end tests with a synthetic test
- * (no copyrighted content). Run with PGLITE_DIR / ASSETS_DIR pointing at
- * a throwaway location — see playwright.config.ts.
+ * Seeds an isolated database with a synthetic test (no copyrighted content), for
+ * end-to-end tests and `pnpm demo`. Run with PGLITE_DIR / ASSETS_DIR pointing at
+ * a throwaway location — see playwright.config.ts and scripts/demo.ts.
  */
 import fs from "node:fs";
 import sharp from "sharp";
@@ -13,8 +13,11 @@ import { createStudent } from "@/attempts/students";
 import { TestDocument, type TestDocumentInput } from "@/schema/content";
 import { assetsDir, writeAsset } from "@/storage/assets";
 
+// The seed wipes these directories, so it only runs against throwaway locations
+// (e2e tests, `pnpm demo`) and never against a real Postgres.
+if (process.env.DATABASE_URL) throw new Error("refusing to seed: DATABASE_URL is set");
 for (const dir of [process.env.PGLITE_DIR, process.env.ASSETS_DIR]) {
-  if (!dir || !dir.includes("e2e")) throw new Error("refusing to seed: PGLITE_DIR/ASSETS_DIR must be e2e paths");
+  if (!dir || !dir.split(/[\\/]/).some((seg) => seg === "e2e" || seg === "demo")) throw new Error("refusing to seed: PGLITE_DIR/ASSETS_DIR must be e2e or demo paths");
   fs.rmSync(dir, { recursive: true, force: true });
 }
 

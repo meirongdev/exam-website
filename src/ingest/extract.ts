@@ -1,10 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
-import Anthropic from "@anthropic-ai/sdk";
-import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import { z } from "zod";
 import type { RenderedPage } from "./render";
 import { KeySheet } from "./key";
+import type { LlmClient, LlmPart } from "./llm";
 import {
   ANSWER_KIND_FOR_TYPE,
   ItemType,
@@ -23,12 +22,12 @@ type PartInput = z.input<typeof PartSchema>;
 type ItemInput = z.input<typeof ItemSchema>;
 
 /**
- * Turns scanned exam pages into a draft TestDocument with Claude vision.
+ * Turns scanned exam pages into a draft TestDocument with a vision-language
+ * model (any OpenAI-compatible endpoint, see ./llm.ts).
  * Every answer produced here is a *suggestion* (answerSource = ai_suggested)
  * and must be confirmed by the admin before publishing.
  */
 
-const MODEL = "claude-opus-5-5";
 const PROMPTS_DIR = path.join(process.cwd(), "src", "ingest", "prompts");
 
 function prompt(name: string): string {
@@ -41,7 +40,7 @@ function prompt(name: string): string {
 
 const Box = z.object({ page: z.number().int(), x: z.number(), y: z.number(), w: z.number(), h: z.number() });
 
-const PartMap = z.object({
+export const PartMap = z.object({
   parts: z.array(
     z.object({
       paper: PaperKind,
@@ -72,7 +71,7 @@ const DraftItem = z.object({
   note: z.string().nullable(),
 });
 
-const DraftPart = z.object({
+export const DraftPart = z.object({
   instructions: z.string(),
   context: z.string().nullable(),
   stimulus: z.object({
@@ -89,7 +88,7 @@ const DraftPart = z.object({
 });
 type DraftPart = z.infer<typeof DraftPart>;
 
-const SuggestedAnswers = z.object({
+export const SuggestedAnswers = z.object({
   answers: z.array(z.object({ number: z.number().int(), answer: z.string(), confident: z.boolean() })),
 });
 
@@ -97,49 +96,26 @@ const SuggestedAnswers = z.object({
 // API calls
 // ---------------------------------------------------------------------------
 
-function imageBlocks(pages: RenderedPage[]): Anthropic.Beta.BetaContentBlockParam[] {
-  return pages.flatMap((p) => [
-    { type: "text" as const, text: `Page ${p.page}:` },
-    { type: "image" as const, source: { type: "base64" as const, media_type: "image/png" as const, data: p.png.toString("base64") } },
+function imageBlocks(pages: RenderedPage[]): LlmPart[] {
+  return pages.flatMap((p): LlmPart[] => [
+    { type: "text", text: `Page ${p.page}:` },
+    { type: "image", mediaType: "image/png", base64: p.png.toString("base64") },
   ]);
 }
 
-async function parseCall<T extends z.ZodType>(
-  client: Anthropic,
-  schema: T,
-  system: string,
-  content: Anthropic.Beta.BetaContentBlockParam[],
-): Promise<z.infer<T>> {
-  const res = await client.beta.messages.parse({
-    model: MODEL,
-    max_tokens: 16000,
-    betas: ["server-side-fallback-2026-07-01"],
-    fallbacks: "default",
-    output_config: { effort: "high", format: zodOutputFormat(schema) },
-    system,
-    messages: [{ role: "user", content }],
-  });
-  if (res.stop_reason === "refusal") {
-    throw new Error(`model refused: ${res.stop_details?.explanation ?? "no details"}`);
-  }
-  if (res.stop_reason === "max_tokens") throw new Error("output truncated (max_tokens)");
-  if (!res.parsed_output) throw new Error("model output did not match the schema");
-  return res.parsed_output as z.infer<T>;
-}
-
-export async function mapParts(client: Anthropic, pages: RenderedPage[]): Promise<PartMap> {
-  return parseCall(client, PartMap, prompt("map-parts"), [
+export async function mapParts(client: LlmClient, pages: RenderedPage[]): Promise<PartMap> {
+  return client.parse(PartMap, prompt("map-parts"), [
     ...imageBlocks(pages),
     { type: "text", text: "List every part in these pages." },
   ]);
 }
 
 export async function extractPart(
-  client: Anthropic,
+  client: LlmClient,
   pages: RenderedPage[],
   spec: PartMap["parts"][number],
 ): Promise<DraftPart> {
-  return parseCall(client, DraftPart, prompt("extract-part"), [
+  return client.parse(DraftPart, prompt("extract-part"), [
     ...imageBlocks(pages),
     {
       type: "text",
@@ -149,8 +125,8 @@ export async function extractPart(
 }
 
 /** Read a printed answer key. Validated again by applyKey before it touches a draft. */
-export async function extractKeySheet(client: Anthropic, pages: RenderedPage[]): Promise<KeySheet> {
-  const sheet = await parseCall(client, KeySheet, prompt("extract-key"), [
+export async function extractKeySheet(client: LlmClient, pages: RenderedPage[]): Promise<KeySheet> {
+  const sheet = await client.parse(KeySheet, prompt("extract-key"), [
     ...imageBlocks(pages),
     { type: "text", text: "Transcribe this answer key." },
   ]);
@@ -158,8 +134,8 @@ export async function extractKeySheet(client: Anthropic, pages: RenderedPage[]):
 }
 
 /** Independent answering pass for reading parts. Results are suggestions only. */
-export async function suggestAnswers(client: Anthropic, pages: RenderedPage[], part: Part) {
-  const res = await parseCall(client, SuggestedAnswers, prompt("suggest-answers"), [
+export async function suggestAnswers(client: LlmClient, pages: RenderedPage[], part: Part) {
+  const res = await client.parse(SuggestedAnswers, prompt("suggest-answers"), [
     ...imageBlocks(pages),
     { type: "text", text: `The extracted part, for question numbering:\n${JSON.stringify(part)}` },
   ]);
@@ -242,7 +218,7 @@ export function suggestionToAnswer(item: Pick<Item, "prompt">, answer: string): 
 export type ExtractOptions = { slug: string; title: string; sourceFile: string; suggest: boolean; log?: (msg: string) => void };
 
 /** Full pipeline: map parts → extract each part → (optionally) suggest reading answers. */
-export async function extractTest(client: Anthropic, pages: RenderedPage[], opts: ExtractOptions): Promise<TestDocumentInput> {
+export async function extractTest(client: LlmClient, pages: RenderedPage[], opts: ExtractOptions): Promise<TestDocumentInput> {
   const log = opts.log ?? (() => {});
   log("mapping parts…");
   const map = await mapParts(client, pages);

@@ -2,11 +2,11 @@
  * Fill a draft test.json from the test's printed answer key.
  *
  *   pnpm apply-key --document materials/<slug>/test.json --key materials/<slug>/source/key.pdf [--test-number 1]
- *       Reads the key PDF with Claude, saves the transcription to materials/<slug>/key.json,
+ *       Reads the key PDF with the configured model (LLM_BASE_URL / LLM_MODEL / LLM_API_KEY), saves the transcription to materials/<slug>/key.json,
  *       then applies it.
  *
  *   pnpm apply-key --document materials/<slug>/test.json --sheet materials/<slug>/key.json
- *       Applies an existing (possibly hand-checked) key.json without calling Claude.
+ *       Applies an existing (possibly hand-checked) key.json without calling the model.
  *
  * Run it before `pnpm ingest --document …`. Nothing is written if any key
  * answer is rejected; fix key.json and re-run with --sheet. --dry-run prints
@@ -15,9 +15,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
-import Anthropic from "@anthropic-ai/sdk";
-import { extractKeySheet } from "@/ingest/claude";
+import { extractKeySheet } from "@/ingest/extract";
 import { applyKey, KeySheet } from "@/ingest/key";
+import { createLlmClientFromEnv } from "@/ingest/llm";
 import { renderPdf } from "@/ingest/render";
 import type { AnswerKey } from "@/schema/content";
 
@@ -38,7 +38,7 @@ function fail(msg: string): never {
 }
 
 if (!args.document) fail("--document is required");
-if (!!args.key === !!args.sheet) fail("pass exactly one of --key (PDF, read with Claude) or --sheet (key.json)");
+if (!!args.key === !!args.sheet) fail("pass exactly one of --key (PDF, read with the model) or --sheet (key.json)");
 const docPath = path.resolve(args.document);
 if (!fs.existsSync(docPath)) fail(`document not found: ${docPath}`);
 
@@ -52,9 +52,10 @@ if (args.sheet) {
   if (fs.existsSync(out)) fail(`${out} already exists; pass --sheet to use it, or move it away first`);
   console.log(`rendering ${path.basename(args.key!)}…`);
   const pages = renderPdf(fs.readFileSync(args.key!), Number(args.dpi));
-  console.log(`  ${pages.length} pages; reading the key with Claude…`);
+  const client = createLlmClientFromEnv();
+  console.log(`  ${pages.length} pages; reading the key with ${client.description}…`);
   const started = Date.now();
-  sheet = await extractKeySheet(new Anthropic(), pages);
+  sheet = await extractKeySheet(client, pages);
   console.log(`  done in ${((Date.now() - started) / 1000).toFixed(0)} s`);
   fs.writeFileSync(out, JSON.stringify(sheet, null, 2) + "\n");
   console.log(`key saved to ${out}`);

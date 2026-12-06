@@ -12,12 +12,17 @@
     "test": "vitest run",
     "ingest": "tsx scripts/ingest.ts",
     "apply-key": "tsx scripts/apply-key.ts",
+    "sync-keys": "tsx scripts/sync-keys.ts",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "tsx scripts/migrate.ts",
-    "test:e2e": "playwright test"
+    "db:check": "drizzle-kit check",
+    "secrets": "gitleaks git --config .gitleaks.toml --redact --no-banner --no-color -v",
+    "check": "pnpm secrets && pnpm lint && pnpm typecheck && pnpm test && pnpm db:check",
+    "prepare": "git rev-parse --git-dir >/dev/null 2>&1 && git config core.hooksPath .githooks || true",
+    "test:e2e": "playwright test",
+    "demo": "tsx scripts/demo.ts"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^1.17.0",
     "@electric-sql/pglite": "^0.6.1",
     "drizzle-orm": "^0.45.4",
     "mupdf": "^1.28.6",

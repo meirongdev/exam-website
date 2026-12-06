@@ -11,19 +11,25 @@ materials/
       speaking-script.pdf     speaking examiner script
       speaking-visuals.pdf    speaking picture sheet
       audio/                  listening audio, when available
-      answer-key.pdf          answer key, when available
+      key.pdf                 answer key and listening transcript, when available
     test.json                 structured questions (TestDocument, see src/schema/content.ts)
+    key.json                  transcribed answer key (written by pnpm apply-key --key)
     speaking.md               transcribed speaking script
 ```
 
 ## Importing a test
 
 ```bash
-# Draft with Claude (needs ANTHROPIC_API_KEY); writes materials/<slug>/test.json
+# Draft with the self-hosted vision model (export LLM_BASE_URL and LLM_MODEL, optionally LLM_API_KEY);
+# writes materials/<slug>/test.json
 pnpm ingest --pdf materials/<slug>/source/test.pdf --slug <slug> --title "<title>"
 
-# Load an existing (possibly hand-edited) test.json without calling Claude
+# Load an existing (possibly hand-edited) test.json without calling the model
 pnpm ingest --pdf materials/<slug>/source/test.pdf --document materials/<slug>/test.json
+
+# Fill answers from the printed answer key, then copy them into a test that is already imported
+pnpm apply-key --document materials/<slug>/test.json --key materials/<slug>/source/key.pdf
+pnpm sync-keys --write --publish
 ```
 
 Stop `pnpm dev` before importing locally (PGlite is single-process). Answers in `test.json` marked `ai_suggested` must be confirmed in the admin editor before a paper can be published.
