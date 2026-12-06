@@ -5,7 +5,9 @@ import { answerBlockers } from "@/content/checks";
 import { getPaperTestId, loadTest, type ItemRow, type PaperRow, type PartRow, type TestRow } from "@/content/repository";
 import { gradeItem, summarize, type ItemResult } from "@/grading/grade";
 import type { PaperKind } from "@/schema/content";
-import { displayAnswer, toStudentPaper, type StudentPaper } from "./view";
+import { AttemptError } from "./errors";
+import { getPaperContent, publishedTestSlugs } from "./paper-cache";
+import { displayAnswer, restrictStudentPaper, type StudentPaper } from "./view";
 
 /**
  * Student attempts: start, autosave, practice checks, submit, results, retries.
@@ -18,7 +20,7 @@ export type Mode = "exam" | "practice";
 /** Late saves within this window after the deadline are still accepted (network lag). */
 export const DEADLINE_GRACE_MS = 30_000;
 
-export class AttemptError extends Error {}
+export { AttemptError };
 
 type AttemptRow = typeof attempts.$inferSelect;
 type ResponseRow = typeof responses.$inferSelect;
@@ -78,9 +80,10 @@ export async function listPublishedPapers(db: Db, studentId: number): Promise<Pa
 
   const out: PaperListing[] = [];
   for (const r of rows) {
-    const { paper } = await loadPaper(db, r.paperId);
+    const { paper } = await getPaperContent(db, r.paperId); // shared and cached: no per-student reload of the whole paper
+    const itemCount = countItems(paper);
     const own = mine.filter((a) => a.paperId === r.paperId);
-    const done = own.filter((a) => a.submittedAt && a.itemIds.length === countItems(paper));
+    const done = own.filter((a) => a.submittedAt && a.itemIds.length === itemCount);
     const best = done.reduce<{ score: number; max: number } | null>(
       (b, a) => (!b || (a.score ?? 0) / Math.max(1, a.maxScore ?? 1) > b.score / Math.max(1, b.max) ? { score: a.score ?? 0, max: a.maxScore ?? 0 } : b),
       null,
@@ -91,7 +94,7 @@ export async function listPublishedPapers(db: Db, studentId: number): Promise<Pa
       testTitle: r.title,
       kind: r.kind,
       durationMin: r.durationMin,
-      itemCount: countItems(paper),
+      itemCount,
       inProgressAttemptId: own.find((a) => !a.submittedAt)?.id ?? null,
       attempts: own.filter((a) => a.submittedAt).length,
       best,
@@ -101,7 +104,7 @@ export async function listPublishedPapers(db: Db, studentId: number): Promise<Pa
   return out;
 }
 
-function countItems(paper: PaperRow): number {
+function countItems(paper: StudentPaper): number {
   return paper.parts.reduce((n, p) => n + p.items.length, 0);
 }
 
@@ -115,8 +118,9 @@ export type PaperOverview = {
 };
 
 export async function getPaperOverview(db: Db, studentId: number, paperId: number): Promise<PaperOverview> {
-  const { test, paper } = await loadPaper(db, paperId);
-  if (paper.status !== "published") throw new AttemptError("试卷未发布");
+  const content = await getPaperContent(db, paperId);
+  if (content.status !== "published") throw new AttemptError("试卷未发布");
+  const { paper } = content;
   const own = await db
     .select()
     .from(attempts)
@@ -124,7 +128,7 @@ export async function getPaperOverview(db: Db, studentId: number, paperId: numbe
     .orderBy(desc(attempts.startedAt));
   return {
     paperId,
-    testTitle: test.title,
+    testTitle: content.testTitle,
     kind: paper.kind,
     durationMin: paper.durationMin,
     parts: paper.parts.map((p) => ({
@@ -262,22 +266,27 @@ export async function getAttemptState(db: Db, studentId: number, attemptId: numb
     await submitAttempt(db, studentId, attemptId, now);
     a = await ownAttempt(db, studentId, attemptId);
   }
-  const { test, paper } = await loadPaper(db, a.paperId);
   const rows = await db.select().from(responses).where(eq(responses.attemptId, a.id));
-  const scope = new Map(itemsInScope(paper, a.itemIds).map((x) => [x.item.id, x]));
+  // The paper is the shared, cached student view narrowed to this attempt. The answer key is only
+  // needed for checked responses graded before snapshots existed (maxScore null): load it then.
+  const { testTitle, paper: whole } = await getPaperContent(db, a.paperId);
+  const view = restrictStudentPaper(whole, a.itemIds);
+  const inScope = new Set(view.parts.flatMap((pt) => pt.items.map((i) => i.id)));
+  const legacy = rows.some((r) => r.checked && r.status && r.maxScore == null && inScope.has(r.itemId));
+  const full = legacy ? new Map(itemsInScope((await loadPaper(db, a.paperId)).paper, a.itemIds).map((x) => [x.item.id, x])) : null;
   const out: AttemptState["responses"] = {};
   for (const r of rows) {
-    const x = scope.get(r.itemId);
-    out[r.itemId] = {
-      value: r.value,
-      flagged: r.flagged,
-      checked: r.checked && x && r.status ? checkResultOf(r, x.item, x.part, r.status) : null,
-    };
+    let checked: CheckResult | null = null;
+    if (r.checked && r.status && inScope.has(r.itemId)) {
+      const x = full?.get(r.itemId);
+      checked = r.maxScore != null || !x ? { status: r.status, correctAnswer: r.correctAnswer, explanation: r.explanation } : checkResultOf(r, x.item, x.part, r.status);
+    }
+    out[r.itemId] = { value: r.value, flagged: r.flagged, checked };
   }
   return {
     id: a.id,
     mode: a.mode,
-    paper: toStudentPaper(test.title, paper, a.itemIds),
+    paper: { ...view, title: testTitle },
     startedAt: a.startedAt,
     deadlineAt: a.deadlineAt,
     submitted: !!a.submittedAt,
@@ -491,10 +500,5 @@ export async function getAttemptResult(db: Db, studentId: number, attemptId: num
 export async function studentCanReadAsset(db: Db, rel: string): Promise<boolean> {
   const m = /^tests\/([a-z0-9-]+)\/(crops|audio)\/[^/]+$/.exec(rel);
   if (!m) return false;
-  const rows = await db
-    .select({ id: papers.id })
-    .from(papers)
-    .innerJoin(tests, eq(papers.testId, tests.id))
-    .where(and(eq(tests.slug, m[1]), eq(papers.status, "published")));
-  return rows.length > 0;
+  return (await publishedTestSlugs(db)).has(m[1]);
 }

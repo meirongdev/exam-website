@@ -41,6 +41,18 @@ export function toStudentPaper(title: string, paper: PaperRow, itemIds: number[]
   return { id: paper.id, kind: paper.kind, durationMin: paper.durationMin, title, parts };
 }
 
+/**
+ * Narrow an already stripped paper to the items of one attempt. Works on the shared,
+ * cached whole-paper view, so it only ever builds new arrays and never touches the input.
+ */
+export function restrictStudentPaper(paper: StudentPaper, itemIds: number[]): StudentPaper {
+  const wanted = new Set(itemIds);
+  const parts = paper.parts
+    .map((pt) => ({ ...pt, items: pt.items.filter((i) => wanted.has(i.id)) }))
+    .filter((pt) => pt.items.length > 0);
+  return { ...paper, parts };
+}
+
 /** Human-readable correct answer, shown only after grading. */
 export function displayAnswer(item: Pick<ItemRow, "prompt" | "answer">, part?: Pick<PartRow, "stimulus">): string | null {
   const a: AnswerKey | null = item.answer;

@@ -2,6 +2,7 @@ import { and, asc, eq, inArray } from "drizzle-orm";
 import type { Db } from "@/db";
 import { assets, items, papers, parts, tests } from "@/db/schema";
 import { z } from "zod";
+import { invalidateContent } from "./cache";
 import { Item as ItemSchema, PartExample, Stimulus as StimulusSchema, type Stimulus, type AnswerKey, type AnswerSource, type Item, type ItemPrompt, type Paper, type PaperKind, type Part, type TestDocument } from "@/schema/content";
 
 export class TestExistsError extends Error {}
@@ -199,6 +200,7 @@ export async function updateItem(db: Db, itemId: number, patch: ItemPatch): Prom
       updatedAt: new Date(),
     })
     .where(eq(items.id, itemId));
+  invalidateContent(db);
   return { id: itemId, ...merged };
 }
 
@@ -217,6 +219,7 @@ export async function updatePart(db: Db, partId: number, patch: PartPatch): Prom
     example: patch.example ? PartExample.parse(patch.example) : null,
   };
   await db.update(parts).set(value).where(eq(parts.id, partId));
+  invalidateContent(db);
 }
 
 export async function getPartTestId(db: Db, partId: number): Promise<number | null> {
@@ -233,6 +236,7 @@ export async function setPaperStatus(db: Db, paperId: number, status: "draft" | 
     .update(papers)
     .set({ status, publishedAt: status === "published" ? new Date() : null })
     .where(eq(papers.id, paperId));
+  invalidateContent(db);
 }
 
 export async function getPaperTestId(db: Db, paperId: number): Promise<number | null> {

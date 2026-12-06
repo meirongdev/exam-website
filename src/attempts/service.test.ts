@@ -1,13 +1,18 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { createMemoryDb, type Db } from "@/db";
+import { responses } from "@/db/schema";
+import { eq } from "drizzle-orm";
 import { insertTestDocument, loadTest, setPaperStatus, updateItem } from "@/content/repository";
 import { TestDocument } from "@/schema/content";
+import { getPaperContent } from "./paper-cache";
+import { restrictStudentPaper, toStudentPaper } from "./view";
 import {
   AttemptError,
   checkItems,
   DEADLINE_GRACE_MS,
   getAttemptResult,
   getAttemptState,
+  getPaperOverview,
   listPublishedPapers,
   saveResponse,
   startAttempt,
@@ -328,5 +333,76 @@ describe("listing and assets", () => {
     expect(await studentCanReadAsset(db, "tests/sample/crops/../pages/p1.png")).toBe(false);
     await setPaperStatus(db, paperId, "draft");
     expect(await studentCanReadAsset(db, "tests/sample/crops/p1-abc.png")).toBe(false);
+  });
+});
+
+describe("shared paper cache", () => {
+  it("serves every student the same cached, answer-free view", async () => {
+    const [a, b] = await Promise.all([getPaperContent(db, paperId), getPaperContent(db, paperId)]);
+    expect(a).toBe(b); // one load, one shared object
+    expect(await getPaperContent(db, paperId)).toBe(a);
+    expect(JSON.stringify(a)).not.toMatch(/"answer"|"correct"|accepted|explanation|Because bananas/);
+    expect(Object.isFrozen(a.paper.parts[0].items[0].prompt)).toBe(true);
+  });
+
+  it("narrowing the whole-paper view equals building the view for those items directly", async () => {
+    const t = (await loadTest(db, (await getPaperContent(db, paperId)).testId))!;
+    const ids = [itemIds[1], itemIds[3]];
+    const whole = toStudentPaper("Sample Test", t.papers[0], itemIds);
+    expect(restrictStudentPaper(whole, ids)).toEqual(toStudentPaper("Sample Test", t.papers[0], ids));
+    expect(whole.parts).toHaveLength(3); // the shared view itself is untouched
+  });
+
+  it("an edit invalidates it immediately", async () => {
+    const before = await getPaperContent(db, paperId);
+    await updateItem(db, itemIds[0], { prompt: { type: "mcq", stem: "Edited?", image: null, imageText: null, options: [{ key: "A", text: "x" }, { key: "B", text: "y" }] } });
+    const after = await getPaperContent(db, paperId);
+    expect(after).not.toBe(before);
+    expect(JSON.stringify(after)).toContain("Edited?");
+    expect(JSON.stringify(before)).not.toContain("Edited?");
+  });
+
+  it("unpublishing takes effect at once, and drafts are never cached", async () => {
+    await getPaperContent(db, paperId);
+    await setPaperStatus(db, paperId, "draft");
+    const d1 = await getPaperContent(db, paperId);
+    const d2 = await getPaperContent(db, paperId);
+    expect(d1.status).toBe("draft");
+    expect(d2).not.toBe(d1); // re-read every time while unpublished
+    await expect(getPaperOverview(db, alice, paperId)).rejects.toThrow("试卷未发布");
+    await expect(startAttempt(db, alice, { paperId, mode: "exam" }, T0)).rejects.toThrow("试卷未发布");
+
+    await setPaperStatus(db, paperId, "published"); // published again: visible at once
+    expect((await getPaperOverview(db, alice, paperId)).parts).toHaveLength(3);
+  });
+
+  it("the published-test set used for asset access follows publish and unpublish", async () => {
+    expect(await studentCanReadAsset(db, "tests/sample/audio/a.mp3")).toBe(true);
+    expect(await studentCanReadAsset(db, "tests/other/audio/a.mp3")).toBe(false);
+    await setPaperStatus(db, paperId, "draft");
+    expect(await studentCanReadAsset(db, "tests/sample/audio/a.mp3")).toBe(false);
+    await setPaperStatus(db, paperId, "published");
+    expect(await studentCanReadAsset(db, "tests/sample/audio/a.mp3")).toBe(true);
+  });
+
+  it("grading and starting still read the live answer key, not the cache", async () => {
+    await getPaperContent(db, paperId); // warm
+    const id = await startAttempt(db, alice, { paperId, mode: "practice" }, T0);
+    await saveResponse(db, alice, id, itemIds[0], { value: "A" }, at(1));
+    // The key is corrected after the cache was warmed...
+    await updateItem(db, itemIds[0], { answer: { kind: "choice", correct: "A" }, answerSource: "admin" });
+    await submitAttempt(db, alice, id, at(2));
+    const r = await getAttemptResult(db, alice, id);
+    expect(r.items.find((i) => i.itemId === itemIds[0])).toMatchObject({ status: "correct", score: 1 });
+  });
+
+  it("checked answers graded before snapshots existed still show the current key", async () => {
+    const id = await startAttempt(db, alice, { paperId, mode: "practice" }, T0);
+    await db.insert(responses).values({ attemptId: id, itemId: itemIds[0], value: "A", checked: true, status: "incorrect" }); // no snapshot: maxScore null
+    const state = await getAttemptState(db, alice, id, at(1));
+    expect(state.responses[itemIds[0]].checked).toMatchObject({ status: "incorrect", correctAnswer: "B  banana" });
+    // and a snapshotted row keeps what it was graded with
+    await db.update(responses).set({ maxScore: 1, correctAnswer: "graded-then", explanation: null }).where(eq(responses.attemptId, id));
+    expect((await getAttemptState(db, alice, id, at(2))).responses[itemIds[0]].checked).toMatchObject({ correctAnswer: "graded-then" });
   });
 });
