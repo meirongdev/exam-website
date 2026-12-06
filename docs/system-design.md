@@ -118,9 +118,10 @@ A2 Key（2020 版）结构，与样卷 Test 1 一致：
                 └───────┬──────────────┬────────┘
                         │              │
               ┌─────────▼───┐   ┌──────▼──────────┐
-              │ PostgreSQL  │   │ 本地文件卷 /data  │
-              │ (Drizzle)   │   │ 扫描页/裁剪图/音频 │
-              └─────────────┘   └──────▲──────────┘
+              │ PostgreSQL  │   │ AssetStore       │
+              │ (Drizzle)   │   │ 本地目录 / Garage │
+              └─────────────┘   │ 扫描页/裁剪图/音频 │
+                                └──────▲──────────┘
                                        │
               ┌────────────────────────┴───────────┐
               │ 导入 CLI（本地运行：pnpm ingest <目录>）│
@@ -134,48 +135,51 @@ A2 Key（2020 版）结构，与样卷 Test 1 一致：
 | 前后端 | Next.js + TypeScript | 一个仓库搞定 UI 与 API；服务端判分，答案不下发给浏览器 |
 | 数据库 | PostgreSQL + Drizzle ORM；本地开发/测试用 PGlite（进程内 Postgres，无需服务） | 关系清晰（卷/Part/题/作答）；JSONB 存题型特有字段；纯 JS 驱动，无原生二进制，amd64/arm64 通用 |
 | 校验 | Zod | 题目 schema 唯一来源，识别结果、API、前端共用 |
-| 存储 | PVC 挂载到 `/data/assets`，通过存储接口封装，需要时可换 MinIO/S3 | 用户少，无需 CDN；**图片/音频经 Next.js 鉴权后才返回**，版权素材不会被直链访问 |
+| 存储 | `AssetStore` 接口（`src/storage/`）：本地开发用磁盘目录，线上用集群里的 Garage（S3 兼容，path-style） | 素材不放 PVC，也不放集群外；**图片/音频经 Next.js 鉴权后才返回**，学生拿不到存储直链，版权素材不会被直链访问 |
+| 缓存 | 进程内缓存学生视图的试卷内容与裁剪图/音频字节；浏览器私有缓存 + ETag；边缘只缓存 `/_next/static` | 同一份卷子所有学生看到的内容相同，缓存能把"一个班同时开卷"压成 1 次查库 + 每张图 1 次存储读取；细节见 `deploy/README.md` §2 |
 | 识别 | 自托管多模态模型（Qwen-VL 系），OpenAI 兼容接口，JSON schema 约束输出 + Zod 校验 | 扫描件无文字层；需理解 KET 版式并输出结构化 JSON；版权素材不出本地网络 |
 | PDF 渲染 | pdftoppm（poppler）或 pdf.js | 页面转 PNG |
 | 导入执行 | CLI（`pnpm ingest <目录>`）：在 Mac 上读取微盘文件夹，经 `kubectl port-forward` 连接集群数据库并上传资源；或打包素材后以 k8s Job 运行；无需队列 | 导入是低频任务；审核编辑仍在网站后台完成 |
 | 登录 | Auth.js：管理员（你）邮箱登录；学生账号由管理员创建（用户名 + 密码），不开放注册 | 个人网站、用户少；学生可能是未成年人，不采集非必要信息 |
-| 部署 | homelab **k3s**：见 §6.1 | 已有集群，统一用 k8s 清单管理 |
-| 备份 | CronJob 每日 `pg_dump` + 资源 PVC 备份，同步到集群外（NAS/另一台机器） | 题库审核结果和学生成绩是人工成果，丢失代价高 |
+| 部署 | homelab **k3s**，由集群里的 **ArgoCD** 同步（GitOps）：见 §6.1 | 已有集群，部署入口只有 ArgoCD；域名 `exam.meirong.dev` |
+| 备份 | 数据库由 homelab 现有的 `apps-pg` 备份任务覆盖（新增租户时要把 `exam` 库加进去）；Garage 里的素材是原始资料的副本，备份策略跟随 Garage | 题库审核结果和学生成绩是人工成果，丢失代价高 |
 
 ### 6.1 k3s 部署
 
-集群已具备 PostgreSQL、Longhorn/NFS、cert-manager、Cloudflare Tunnel、镜像仓库与 GitOps，节点为 amd64 + arm64 混合。本项目**只部署应用本身，基础设施全部复用**。
+集群已具备 PostgreSQL（`apps-pg`，Vault 动态凭据）、Garage S3、Cloudflare Tunnel + Cilium Gateway、ArgoCD，节点为 amd64 + arm64 混合。本项目**只部署应用本身，基础设施全部复用**。部署入口只有 ArgoCD：清单提交到 homelab 仓库，由 `personal-services` Application 同步（自动 prune + selfHeal，手工 `kubectl apply/edit` 会被改回去）。完整步骤、验证状态和仓库清理顺序见 [`deploy/README.md`](../deploy/README.md)。
 
 ```
                  Internet
                     │  Cloudflare Tunnel（已有）
              ┌──────▼───────┐
-             │ Traefik      │  k3s Ingress；cert-manager（已有）签证书
+             │ Cilium       │  Gateway + HTTPRoute: exam.meirong.dev
+             │ Gateway      │  （external-dns 建 CNAME）
              └──────┬───────┘
-     namespace: exam│
+ namespace:         │
+ personal-services  │
    ┌────────────────▼──────────────┐      ┌──────────────────────────┐
-   │ Deployment: exam-app (2 副本)  │─────▶│ 集群已有 PostgreSQL        │
-   │  多架构镜像，可调度到任意节点      │      │  新建库 exam + 专用账号     │
-   │  initContainer: pnpm db:migrate│      └──────────────────────────┘
-   │  挂载 PVC: exam-assets (RWX)   │
-   └────────────────────────────────┘
-   CronJob: exam-db-backup（每日 pg_dump → 集群外存储；若已有统一备份方案则复用）
-   Job: exam-import（按需，导入一套题）
+   │ Deployment: exam-website      │─────▶│ apps-pg（databases 命名空间）│
+   │  1 副本（缓存是进程内的）         │      │  库 exam + Vault 动态凭据   │
+   │  initContainer: migrate.mjs   │      └──────────────────────────┘
+   │  只读根文件系统，非 root         │      ┌──────────────────────────┐
+   └────────────────┬───────────────┘─────▶│ Garage（garage 命名空间）   │
+                    │                      │  bucket exam-assets        │
+                    └ ExternalSecret ◀ Vault└──────────────────────────┘
 ```
 
 | 资源 | 说明 |
 |---|---|
-| 镜像 | 多阶段 Dockerfile，Next.js `output: "standalone"`；`docker buildx` 构建 **`linux/amd64,linux/arm64` 多架构镜像**，推送到集群已有 registry；基础镜像选 `node:XX-bookworm-slim`（两种架构都有，poppler 可用 apt 安装） |
-| 原生依赖 | `sharp`（裁图）有 amd64/arm64 预编译包；`mupdf`（PDF 渲染）与 PGlite 为 WASM，无架构限制 |
-| 清单 | `deploy/k8s/`：Kustomize（`base/` + `overlays/homelab/`），由现有 GitOps 同步；镜像 tag 用 git SHA，不用 `latest` |
-| 数据库 | 在已有 PostgreSQL 中建 `exam` 库与专用最小权限账号；连接串放 Secret |
-| 配置 | `ConfigMap`：站点 URL 等；`Secret`：`DATABASE_URL`、`AUTH_SECRET`（识别在本地运行；若以 k8s Job 导入，再加 `LLM_BASE_URL`、`LLM_MODEL`、`LLM_API_KEY`），按集群现有方式加密管理，**明文密钥不进仓库** |
-| 存储 | `exam-assets` PVC 使用 Longhorn RWX 或 NFS StorageClass → app 可多副本、可跨节点漂移 |
-| Ingress | Traefik `Ingress` + cert-manager 注解；外网经现有 Cloudflare Tunnel 暴露。可选：Cloudflare Access 作为额外一层登录保护 |
-| 迁移 | `initContainer` 执行 `pnpm db:migrate`（drizzle 迁移，记录在 `__drizzle_migrations` 表，已执行的不会重复） |
-| 健康检查 | `/api/health`（检查 DB 连接）作为 readiness/liveness 探针 |
-| 资源 | app `requests 128Mi / limits 512Mi`；导入 Job 渲染 PDF 时 limits ~1Gi |
-| 会话 | 使用数据库会话或 JWT，不依赖单实例内存，保证多副本下登录状态一致 |
+| 镜像 | 多阶段 Dockerfile，Next.js `output: "standalone"`；GitHub Actions（`.github/workflows/image.yml`）在原生 amd64 与 arm64 runner 上分别构建（不用 QEMU），按 digest 推送 ghcr.io 再合并成多架构 manifest；基础镜像 `node:26-bookworm-slim`。构建期守卫保证镜像里没有试卷数据、密钥和源码 |
+| 原生依赖 | `sharp`（裁图）有 amd64/arm64 预编译包；`mupdf`（PDF 渲染）与 PGlite 为 WASM，无架构限制；PDF 渲染和导入只在本地运行，不进镜像 |
+| 清单 | `deploy/k8s/` 是参考清单，复制进 homelab 仓库后由 ArgoCD 同步（AppProject 的 `sourceRepos` 是人工白名单，本仓库不会被 ArgoCD 直接读取）；镜像必须写成 `sha-<commit>@sha256:<digest>`（Kyverno 拒绝 `:latest`），升级镜像 = homelab 仓库一次提交 |
+| 数据库 | `apps-pg` 里的 `exam` 库；应用用 Vault 数据库引擎签发的动态凭据（角色 `exam`，owner 组 + `SET ROLE`），连接串由 ExternalSecret 注入；租户创建、`database.tf` 与备份脚本的改动在 homelab 仓库里完成 |
+| 配置 | `Secret`（ExternalSecret 从 Vault 取）：`DATABASE_URL`、`AUTH_SECRET`、`ADMIN_PASSWORD`、`S3_ACCESS_KEY_ID`、`S3_SECRET_ACCESS_KEY`；明文密钥不进仓库，Secret 变更由 Reloader 触发滚动重启；非密钥配置（`S3_ENDPOINT`、`S3_BUCKET`、`S3_REGION`、`ASSET_CACHE_MB`）写在清单里 |
+| 存储 | Garage bucket `exam-assets`（S3 兼容，path-style，region `garage`），应用经 `AssetStore` 读写；不使用 PVC。bucket 和访问 key 由 homelab 侧创建 |
+| 路由 | `HTTPRoute`（放 homelab 的 `gateway` 目录，由 `gateway` Application 同步）：`exam.meirong.dev` → `exam-website:3000`；外网经现有 Cloudflare Tunnel 暴露。可选：Cloudflare Access 作为额外一层登录保护 |
+| 迁移 | `initContainer` 执行 `node migrate.mjs`（drizzle 迁移，记录在 `__drizzle_migrations` 表；用 Postgres advisory lock，多个实例同时启动也不会互相抢跑） |
+| 健康检查 | `/api/health`（readiness，`select 1`，失败 503）与 `/api/health/live`（liveness，不查库，数据库短暂中断不会触发重启） |
+| 资源 | requests 50m / 192Mi，limits 1000m CPU / 640Mi；`ASSET_CACHE_MB=48` 要小于内存 limit 留出余量，上线后按实测回填 |
+| 会话 | 学生与管理员会话是 `AUTH_SECRET` 签名的 cookie，不依赖实例内存；但内容缓存是进程内的，所以按单副本设计，要扩副本得先评估缓存一致性（失效只在本进程生效） |
 
 ## 7. 导入识别管线
 

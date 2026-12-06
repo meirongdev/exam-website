@@ -31,10 +31,12 @@
 - 语言：TypeScript（strict 模式）
 - 全栈：Next.js（App Router）+ React；判分在服务端进行
 - 数据库：PostgreSQL + Drizzle ORM（`src/db/`，迁移在 `drizzle/`）；本地开发和测试用 PGlite（`.data/pglite`，单进程：运行 `pnpm ingest` 前先停掉 `pnpm dev`）
-- 资源：图片/音频放本地磁盘卷（`ASSETS_DIR`，默认 `.data/assets`），只通过 `/api/assets/*` 鉴权后返回；学生只能读取已发布试卷的裁剪图与音频，整页扫描仅管理员可见
+- 资源：图片/音频经 `src/storage/`（`AssetStore` 接口）读写：本地开发是磁盘目录（`ASSETS_DIR`，默认 `.data/assets`），线上是 homelab 集群里的 Garage（S3 兼容；设置 `S3_BUCKET` 即切换，且必须同时给 `S3_ENDPOINT`，没有 AWS 默认值）。只通过 `/api/assets/*` 鉴权后返回；学生只能读取已发布试卷的裁剪图与音频，整页扫描仅管理员可见。对象 key 一律先过 `normalizeAssetKey`，授权和读取用同一个 key
+- 缓存：多个学生做同一份卷子，共享进程内缓存（`src/cache/`、`src/content/cache.ts`、`src/attempts/paper-cache.ts`、`src/storage/byte-cache.ts`），浏览器侧资源用 `Cache-Control: private` + ETag。**共享缓存里只能放学生视图（经 `src/attempts/view.ts`，不含答案）**；任何修改试卷内容、状态的代码都必须调用 `invalidateContent`；资源不放边缘缓存（Cloudflare 按扩展名缓存且命中时不过鉴权），边缘只缓存 `/_next/static`。线上固定单副本，缓存是进程内的
 - 账号：管理员单账号（`ADMIN_PASSWORD`）；学生账号由管理员在 `/admin/students` 创建；会话为 `AUTH_SECRET` 签名的 cookie（`src/auth/`）
 - 作答逻辑：`src/attempts/`（开始、自动保存、练习检查、交卷、错题重做），服务端判分；发给学生的题目只能经过 `src/attempts/view.ts`（去掉答案）
-- 部署：homelab k3s，复用集群已有基础设施（PostgreSQL、Longhorn/NFS、cert-manager、Cloudflare Tunnel、registry、GitOps）；只维护 `deploy/k8s/` 下的应用清单，详见 `docs/system-design.md` §6.1
+- 部署：homelab k3s（命名空间 `personal-services`，域名 `exam.meirong.dev`），复用集群已有基础设施（`apps-pg` + Vault 动态凭据、Garage S3、Cloudflare Tunnel + Cilium Gateway、ArgoCD）。**只通过 ArgoCD（homelab 仓库的 GitOps）部署**，不要 `kubectl apply/edit/set image`（selfHeal 会改回去）；本仓库的 `deploy/k8s/` 只是要复制进 homelab 仓库的参考清单，步骤与验证状态见 `deploy/README.md`，架构见 `docs/system-design.md` §6.1
+- 镜像由 GitHub Actions（`.github/workflows/image.yml`）原生构建 amd64 + arm64，按 digest 推送 ghcr.io 后合并成多架构 manifest；清单里的镜像必须用 `sha-<commit>@sha256:<digest>`（集群拒绝 `:latest`）
 - 镜像必须构建 `linux/amd64` + `linux/arm64` 多架构版本（集群节点混合架构）；新增原生依赖时确认两种架构都可用
 - 样式：Tailwind CSS
 - 数学公式渲染：KaTeX
@@ -128,7 +130,8 @@ pnpm apply-key --document materials/<slug>/test.json --key materials/<slug>/sour
 pnpm sync-keys [--write] [--publish] [slug…]   # 把 test.json 里来自答案键的答案写进已导入的试卷（不重导）；--publish 发布没有阻塞项的试卷；停掉 pnpm dev 后运行
 pnpm db:counts     # 各表行数；students/attempts/responses 非 0 说明库里有学生数据，不能提交快照（先停 pnpm dev）
 pnpm db:generate   # 修改 src/db/schema.ts 后生成迁移
-pnpm db:migrate    # 对 DATABASE_URL 执行迁移（生产 initContainer）
+pnpm db:migrate    # 对 DATABASE_URL 执行迁移（生产 initContainer；镜像里是 esbuild 打包的 dist/migrate.mjs，带 advisory lock）
+pnpm s3:check      # 对 S3_ENDPOINT/S3_BUCKET 指向的存储做读写/分页/批量删除往返检查（只写 _s3check/ 前缀；--bulk 写 1001 个对象）；只能指向 homelab 集群里的 Garage，见下
 ```
 
 （命令以 `package.json` 为准；新增脚本时同步更新此处。）
@@ -138,10 +141,12 @@ pnpm db:migrate    # 对 DATABASE_URL 执行迁移（生产 initContainer）
 - 改动前先阅读相关 schema 与判分代码；改动后运行 `pnpm typecheck`、`pnpm lint`、`pnpm test`，并如实报告结果。
 - 涉及判分或 schema 的改动必须附带测试。
 - 仓库带 git hooks（`.githooks/`，`pnpm install` 时由 `prepare` 启用）：pre-commit 检查暂存内容（拦截 PDF/音频、`.env*`、`scripts/tmp-*`、`materials/` 与 `.data/` 里入库范围之外的文件，数据库快照要 `COMMIT_DATA=1`，并用 gitleaks 扫描暂存 diff 里的密钥，未安装 gitleaks 时拒绝提交；`src/db/schema.ts` 须带迁移、`src/grading|schema` 须带测试、依赖变更须带 lockfile）；pre-push 运行 `pnpm check`（含整个历史的 gitleaks 扫描）。发现密钥时从暂存区移除并视为已泄露、先轮换，误报用行尾 `# gitleaks:allow` 或 `.gitleaksignore`，不要放宽 `.gitleaks.toml`。被拦截时先修问题，不要用 `--no-verify` 绕过；迁移/测试/lockfile 三类规则确实不适用时用 `SKIP_CHECKS=migration,tests,lockfile`。
+- **素材只放 homelab k3s 里的服务**：禁止用本机的 `aws` CLI、本地 MinIO/Garage 或任何云 S3 处理真实试卷数据（版权素材）。需要对真实数据操作 S3/数据库时，只用集群里的 Garage（namespace `garage`）和 `apps-pg`（`databases`），`kubectl` 一律显式带 `--context k3s-homelab`（kubeconfig 里还有真实的 AWS EKS context，绝不能指向它）。创建 bucket/key 等会改动集群共享状态的操作先问用户
+- 迁移到服务器、素材进 S3、数据迁移全部验证完之前，**不要删除**入库的试卷数据（`.data/pglite`、`.data/assets`、`materials/*/{test,key,manifest}.json`）；清理清单与顺序见 `deploy/README.md` §6，删除前先列清单让用户确认。清除 git 历史（filter-repo + force push）是对外可见的操作，需要另外征得同意
 - 保持改动小而聚焦；不要顺手重构无关代码。
 - 试卷数据是**有意入库**的（为了 clone 后直接运行）：`.data/pglite`（数据库快照）、`.data/assets`（页面图和裁图）、`materials/<slug>/{test,key,manifest}.json`。仓库因此必须保持私有。其余仍不提交：原始 PDF、音频、草稿备份、`.data/` 下的 demo/e2e/preview/bundles、`.env*`。
 - 数据库快照里一旦有学生账号或作答记录，就是真实学生数据，**不得提交**：pre-commit 默认拦截 `.data/pglite`，只有确认库里只有试卷内容、确实要更新快照时才用 `COMMIT_DATA=1 git commit`（提交前先查 `students`、`attempts` 是否为空）。测试使用自制合成数据（见 `tests/e2e/seed.ts`）。
-- 构建产物不得包含 `.data/` 或 `materials/`（`next.config.ts` 的 `outputFileTracingExcludes` 已排除，文件系统调用带 `turbopackIgnore`）；改动存储相关代码后检查 `.next/standalone`。
+- 构建产物不得包含 `.data/` 或 `materials/`，也不该带源码、文档、测试（`next.config.ts` 的 `outputFileTracingExcludes` 已排除，文件系统调用带 `turbopackIgnore`；Dockerfile 的构建期守卫会让构建失败）；改动存储相关代码或新增运行时读文件的代码后检查 `.next/standalone`，必要时跑 `scripts/smoke-image.sh <镜像>`。
 - Next.js 16 启用了 Cache Components：读取 cookies/数据库的组件必须放在 `<Suspense>` 内；读当前时间前先 `await io()`。
 - Next.js 16 会把最近访问的页面隐藏保留在 DOM 中：单选框 `name` 必须全局唯一（含作答 id 或用 `useId()`）；端到端测试的定位器要加 `:visible`。
 - 代码中的标识符使用英文；面向用户的文案使用中文，集中管理便于以后国际化。

@@ -1,0 +1,35 @@
+---
+# HTTPRoute: exam.meirong.dev -> exam-website
+# 复制为 homelab 仓库的 k8s/helm/manifests/gateway/route-exam-website.yaml（homelab 的路由放 gateway 目录，
+# 不跟服务清单同文件），由 ArgoCD 的 `gateway` Application 同步。本文件的存在即 DNS 变更：
+# external-dns 建 CNAME；它是 upsert-only，删路由不会删记录，退役时手工清。域名已定为 exam.meirong.dev。
+#
+# ⚠️ 缓存：学生页面和 /api/assets/* 都要先登录，响应带 `Cache-Control: private`，Cloudflare 不会缓存。
+#    只有 /_next/static/*（带哈希的 JS/CSS，public + immutable）适合在边缘缓存。别给 /api/assets/* 配
+#    Cloudflare 缓存规则：Cloudflare 按扩展名（.png/.mp3）缓存，缓存命中不会回源做登录检查，
+#    版权素材就会被任何知道地址的人取走。
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: exam-website
+  namespace: personal-services
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: homelab-gateway
+      namespace: kube-system
+      port: 80          # TLS 在 Cloudflare 边缘终止
+  hostnames:
+    - "exam.meirong.dev"
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      backendRefs:
+        - group: ""
+          kind: Service
+          name: exam-website
+          port: 3000
+          weight: 1

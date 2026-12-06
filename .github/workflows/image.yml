@@ -1,0 +1,189 @@
+# Builds the multi-arch image (linux/amd64 + linux/arm64) and pushes it to ghcr.io.
+#
+# The cluster mixes amd64 and arm64 nodes, so every tag must be a manifest list. Each architecture is
+# built on a runner of that architecture (no QEMU: Next/Turbopack and sharp's native binary under
+# emulation are slow and flaky), smoke-tested there against a real PostgreSQL, pushed by digest, and
+# the two digests are merged into one tagged manifest list at the end.
+#
+#   ghcr.io/meirongdev/exam-website:sha-<full commit sha>   immutable: what the manifests pin
+#   ghcr.io/meirongdev/exam-website:latest                  main only: for humans, never in a manifest
+#   ghcr.io/meirongdev/exam-website:<x.y.z>                 on a v<x.y.z> tag
+#
+# Pull requests build and smoke-test but push nothing.
+#
+# The repository is private because it carries the exam data, but the image does not: .dockerignore
+# keeps the data out of the build context and the Dockerfile fails the build if any of it reaches
+# the output. After the first push, either set the package ghcr.io/meirongdev/exam-website to Public
+# (Packages -> exam-website -> Package settings), as the other meirongdev images are, or give the
+# cluster an imagePullSecret. A package created from a private repository starts out private.
+#
+# If arm64 runners are not available to this repository, replace `ubuntu-24.04-arm` below with a
+# self-hosted arm64 runner; do not fall back to QEMU.
+name: image
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+    paths-ignore:
+      - "docs/**"
+      - "deploy/**"
+      - "materials/**"
+      - ".data/**"
+      - "**/*.md"
+  pull_request:
+    paths:
+      - Dockerfile
+      - .dockerignore
+      - next.config.ts
+      - package.json
+      - pnpm-lock.yaml
+      - "src/**"
+      - "scripts/**"
+      - "drizzle/**"
+      - .github/workflows/image.yml
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: image-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  IMAGE: ghcr.io/meirongdev/exam-website
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    needs: ci
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            platform: linux/amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            platform: linux/arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: docker/setup-buildx-action@v4
+
+      # Build once into the local image store and test exactly that image...
+      - name: Build (${{ matrix.arch }})
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          load: true
+          tags: exam-website:smoke
+          cache-from: type=gha,scope=${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.arch }}
+
+      - name: Smoke test (${{ matrix.arch }})
+        run: scripts/smoke-image.sh exam-website:smoke
+
+      # ...then push the same layers (all cache hits) by digest, untagged.
+      - uses: docker/login-action@v4
+        if: github.event_name != 'pull_request'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push by digest (${{ matrix.arch }})
+        id: push
+        if: github.event_name != 'pull_request'
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: ${{ matrix.platform }}
+          provenance: false
+          sbom: false
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=${{ matrix.arch }}
+
+      - name: Export digest
+        if: github.event_name != 'pull_request'
+        run: |
+          mkdir -p /tmp/digests
+          digest="${{ steps.push.outputs.digest }}"
+          touch "/tmp/digests/${digest#sha256:}"
+
+      - uses: actions/upload-artifact@v7
+        if: github.event_name != 'pull_request'
+        with:
+          name: digests-${{ matrix.arch }}
+          path: /tmp/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  merge:
+    if: github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: /tmp/digests
+          pattern: digests-*
+          merge-multiple: true
+
+      - uses: docker/setup-buildx-action@v4
+
+      - id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=sha,format=long
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=semver,pattern={{version}}
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Create the multi-arch manifest list
+        working-directory: /tmp/digests
+        run: |
+          mapfile -t tags < <(jq -r '.tags[]' <<< "$DOCKER_METADATA_OUTPUT_JSON")
+          tag_args=()
+          for t in "${tags[@]}"; do tag_args+=(-t "$t"); done
+          refs=()
+          for d in *; do refs+=("${IMAGE}@sha256:${d}"); done
+          [ "${#refs[@]}" = 2 ] || { echo "expected one digest per architecture, found: ${refs[*]}"; exit 1; }
+          docker buildx imagetools create "${tag_args[@]}" "${refs[@]}"
+
+      - name: Verify both architectures and print the digest to pin
+        run: |
+          ref="${IMAGE}:sha-${GITHUB_SHA}"
+          docker buildx imagetools inspect "$ref"
+          archs="$(docker buildx imagetools inspect "$ref" --format '{{range .Manifest.Manifests}}{{.Platform.OS}}/{{.Platform.Architecture}} {{end}}')"
+          for want in linux/amd64 linux/arm64; do
+            case " $archs" in *" $want "*) ;; *) echo "missing $want in $ref (found: $archs)"; exit 1 ;; esac
+          done
+          digest="$(docker buildx imagetools inspect "$ref" --format '{{.Manifest.Digest}}')"
+          {
+            echo "### exam-website image"
+            echo
+            echo "Pin this in the manifest (multi-arch index digest, amd64 + arm64):"
+            echo
+            echo '```'
+            echo "${IMAGE}:sha-${GITHUB_SHA}@${digest}"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

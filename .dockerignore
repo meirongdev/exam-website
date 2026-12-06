@@ -1,0 +1,34 @@
+# The exam data is copyrighted and must never reach an image: only code goes in.
+# (The Dockerfile also fails the build if .next/standalone contains any of it.)
+.data
+materials
+tests
+docs
+deploy
+.git
+.github
+.githooks
+.claude
+.codegraph
+
+# Local build and tooling output
+node_modules
+.next
+out
+coverage
+test-results
+playwright-report
+*.tsbuildinfo
+
+# Secrets and local environment files (next build would copy .env files into the standalone output)
+.env
+.env.*
+!.env.example
+*.pem
+
+# Drafts and media that are never tracked
+**/*.pdf
+**/*.mp3
+**/*.m4a
+**/*.wav
+scripts/tmp-*

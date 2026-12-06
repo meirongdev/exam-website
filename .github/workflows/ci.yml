@@ -1,0 +1,67 @@
+# Checks that must pass before anything is built or merged: lint, types, unit tests,
+# migration consistency and a secret scan. Also runs as the first job of image.yml,
+# so an image is never published from a commit that fails them.
+#
+# End-to-end tests (Playwright) are not run here: they need a browser and a dev server.
+# Run `pnpm test:e2e` locally before pushing changes to the student or admin flows.
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch: {}
+  workflow_call: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      # Reads the pnpm version from package.json ("packageManager").
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm typecheck
+      - run: pnpm test
+      # Fails when src/db/schema.ts changed without a generated migration.
+      - run: pnpm db:check
+
+  secret-scan:
+    runs-on: ubuntu-latest
+    env:
+      gitleaks_version: "8.30.1"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # the whole history: a secret that was committed once is leaked for good
+
+      # Same approach as the homelab repo: the release binary, verified against its checksums
+      # (the official action needs a licence for organisations).
+      - name: Install gitleaks
+        run: |
+          base="https://github.com/gitleaks/gitleaks/releases/download/v${gitleaks_version}"
+          tarball="gitleaks_${gitleaks_version}_linux_x64.tar.gz"
+          cd /tmp
+          curl -sSfLO "$base/$tarball"
+          curl -sSfL "$base/gitleaks_${gitleaks_version}_checksums.txt" | grep " $tarball\$" | sha256sum -c -
+          tar -xzf "$tarball" gitleaks
+          sudo mv gitleaks /usr/local/bin/gitleaks
+
+      # --redact: the Actions log of a private repository is still read by more people than the code.
+      - name: Scan the full git history
+        run: gitleaks git --config .gitleaks.toml --redact --no-banner .
