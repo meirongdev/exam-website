@@ -41,8 +41,12 @@ describe("parseSkip", () => {
 describe("checkPaths", () => {
   it("blocks copyrighted material, local data, env files, media and scratch scripts", () => {
     const blocked = [
-      "materials/ket-test-1/test.json",
-      ".data/pglite/base.tar",
+      "materials/ket-test-1/source/test.pdf",
+      "materials/ket-test-1/test.json.prev-draft",
+      "materials/ket-test-1/speaking.md",
+      ".data/demo/pglite/PG_VERSION",
+      ".data/preview/assets/x.png",
+      ".data/bundles/exam-runtime-data.tar.gz",
       "nested/.data/x",
       "docs/key.PDF",
       "assets/listening-1.mp3",
@@ -57,6 +61,39 @@ describe("checkPaths", () => {
   it("allows ordinary files, README of materials and .env.example", () => {
     const allowed = ["materials/README.md", ".env.example", "src/app/page.tsx", "scripts/demo.ts", "docs/screenshots/a.png", "src/env.ts"];
     expect(checkPaths(added(...allowed))).toEqual([]);
+  });
+
+  it("tracks the exam data a clone needs to run: page images, crops and each test's json files", () => {
+    const content = [
+      ".data/assets/tests/ket10-test-1/pages/p1.png",
+      ".data/assets/tests/ket10-test-1/crops/p1-da00f5b81675.png",
+      "materials/ket10-test-1/test.json",
+      "materials/ket10-test-1/key.json",
+      "materials/ket10-test-1/manifest.json",
+    ];
+    expect(checkPaths(added(...content))).toEqual([]);
+    // These images and json files are bigger than ordinary source files may be.
+    expect(checkPaths([{ status: "A", path: ".data/assets/tests/a/pages/p1.png", size: MAX_FILE_BYTES * 3 }])).toEqual([]);
+  });
+
+  it("does not let the allow-list leak: only those exact kinds of files, only at the repository root", () => {
+    const stillBlocked = [
+      "materials/ket10-test-1/source/key.pdf",
+      "materials/ket10-test-1/notes/test.json",
+      "materials/test.json",
+      "nested/.data/assets/a.png",
+      ".data/assets/tests/a/audio/1.mp3",
+    ];
+    for (const path of stillBlocked) expect(checkPaths(added(path)), path).toHaveLength(1);
+  });
+
+  it("takes the database snapshot only when the commit asks for it", () => {
+    const db = added(".data/pglite/PG_VERSION", ".data/pglite/base/5/1255");
+    const refused = checkPaths(db);
+    expect(refused).toHaveLength(2);
+    expect(refused[0].message).toContain("COMMIT_DATA=1");
+    expect(checkPaths(db, { allowDatabaseSnapshot: true })).toEqual([]);
+    expect(checkPaths([{ status: "A", path: ".data/pglite/pg_wal/000000010000000000000001", size: MAX_FILE_BYTES * 16 }], { allowDatabaseSnapshot: true })).toEqual([]);
   });
 
   it("does not complain about deleting a blocked file", () => {

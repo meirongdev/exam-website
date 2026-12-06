@@ -24,11 +24,23 @@ next-env.d.ts
 /blob-report/
 /playwright/.cache/
 
-# ---- local data (DB, rendered pages, crops, audio, import drafts) ----
-# Exam content is copyrighted (Cambridge) and must never be committed.
-/.data/
+# ---- local data ----
+# Exam content is copyrighted (Cambridge). What a clone needs to run the site is tracked on purpose:
+#   .data/pglite   database snapshot (pre-commit only takes it with COMMIT_DATA=1: it can hold student data)
+#   .data/assets   page images and crops
+#   materials/<slug>/{test,key,manifest}.json
+# Everything else stays local: source PDFs, audio, drafts, demo/e2e/preview data, data bundles.
+/.data/*
+!/.data/pglite/
+!/.data/assets/
+/.data/pglite/postmaster.pid
 /materials/*
 !/materials/README.md
+!/materials/*/
+/materials/*/*
+!/materials/*/test.json
+!/materials/*/key.json
+!/materials/*/manifest.json
 *.pdf
 *.mp3
 *.m4a

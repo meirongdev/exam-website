@@ -56,7 +56,7 @@ src/
   components/    # 通用 UI 组件
 tests/
   e2e/           # Playwright 端到端测试与合成数据种子
-materials/       # 原始资料与抽取结果，每套题一个目录（git 忽略，见 materials/README.md）
+materials/       # 原始资料与抽取结果，每套题一个目录（只有 test/key/manifest.json 入库，PDF 和音频不入库，见 materials/README.md）
 ```
 
 ## 题目数据模型
@@ -126,6 +126,7 @@ pnpm ingest --pdf materials/<slug>/source/test.pdf --slug <slug> --title <标题
 pnpm ingest --pdf materials/<slug>/source/test.pdf --document materials/<slug>/test.json  # 导入已有 test.json，不调用模型
 pnpm apply-key --document materials/<slug>/test.json --key materials/<slug>/source/key.pdf   # 用答案键 PDF 填答案（answer_key；与 AI 建议不一致的题会被标记复核）；--sheet key.json 不调用模型
 pnpm sync-keys [--write] [--publish] [slug…]   # 把 test.json 里来自答案键的答案写进已导入的试卷（不重导）；--publish 发布没有阻塞项的试卷；停掉 pnpm dev 后运行
+pnpm db:counts     # 各表行数；students/attempts/responses 非 0 说明库里有学生数据，不能提交快照（先停 pnpm dev）
 pnpm db:generate   # 修改 src/db/schema.ts 后生成迁移
 pnpm db:migrate    # 对 DATABASE_URL 执行迁移（生产 initContainer）
 ```
@@ -136,9 +137,10 @@ pnpm db:migrate    # 对 DATABASE_URL 执行迁移（生产 initContainer）
 
 - 改动前先阅读相关 schema 与判分代码；改动后运行 `pnpm typecheck`、`pnpm lint`、`pnpm test`，并如实报告结果。
 - 涉及判分或 schema 的改动必须附带测试。
-- 仓库带 git hooks（`.githooks/`，`pnpm install` 时由 `prepare` 启用）：pre-commit 检查暂存内容（拦截 `materials/`、`.data/`、`.env*`、PDF/音频、`scripts/tmp-*`，并用 gitleaks 扫描暂存 diff 里的密钥，未安装 gitleaks 时拒绝提交；`src/db/schema.ts` 须带迁移、`src/grading|schema` 须带测试、依赖变更须带 lockfile）；pre-push 运行 `pnpm check`（含整个历史的 gitleaks 扫描）。发现密钥时从暂存区移除并视为已泄露、先轮换，误报用行尾 `# gitleaks:allow` 或 `.gitleaksignore`，不要放宽 `.gitleaks.toml`。被拦截时先修问题，不要用 `--no-verify` 绕过；迁移/测试/lockfile 三类规则确实不适用时用 `SKIP_CHECKS=migration,tests,lockfile`。
+- 仓库带 git hooks（`.githooks/`，`pnpm install` 时由 `prepare` 启用）：pre-commit 检查暂存内容（拦截 PDF/音频、`.env*`、`scripts/tmp-*`、`materials/` 与 `.data/` 里入库范围之外的文件，数据库快照要 `COMMIT_DATA=1`，并用 gitleaks 扫描暂存 diff 里的密钥，未安装 gitleaks 时拒绝提交；`src/db/schema.ts` 须带迁移、`src/grading|schema` 须带测试、依赖变更须带 lockfile）；pre-push 运行 `pnpm check`（含整个历史的 gitleaks 扫描）。发现密钥时从暂存区移除并视为已泄露、先轮换，误报用行尾 `# gitleaks:allow` 或 `.gitleaksignore`，不要放宽 `.gitleaks.toml`。被拦截时先修问题，不要用 `--no-verify` 绕过；迁移/测试/lockfile 三类规则确实不适用时用 `SKIP_CHECKS=migration,tests,lockfile`。
 - 保持改动小而聚焦；不要顺手重构无关代码。
-- 不要提交真实学生数据或受版权保护的内容（`materials/` 下除 README 外的一切、`.data/`）；测试使用自制合成数据（见 `tests/e2e/seed.ts`）。
+- 试卷数据是**有意入库**的（为了 clone 后直接运行）：`.data/pglite`（数据库快照）、`.data/assets`（页面图和裁图）、`materials/<slug>/{test,key,manifest}.json`。仓库因此必须保持私有。其余仍不提交：原始 PDF、音频、草稿备份、`.data/` 下的 demo/e2e/preview/bundles、`.env*`。
+- 数据库快照里一旦有学生账号或作答记录，就是真实学生数据，**不得提交**：pre-commit 默认拦截 `.data/pglite`，只有确认库里只有试卷内容、确实要更新快照时才用 `COMMIT_DATA=1 git commit`（提交前先查 `students`、`attempts` 是否为空）。测试使用自制合成数据（见 `tests/e2e/seed.ts`）。
 - 构建产物不得包含 `.data/` 或 `materials/`（`next.config.ts` 的 `outputFileTracingExcludes` 已排除，文件系统调用带 `turbopackIgnore`）；改动存储相关代码后检查 `.next/standalone`。
 - Next.js 16 启用了 Cache Components：读取 cookies/数据库的组件必须放在 `<Suspense>` 内；读当前时间前先 `await io()`。
 - Next.js 16 会把最近访问的页面隐藏保留在 DOM 中：单选框 `name` 必须全局唯一（含作答 id 或用 `useId()`）；端到端测试的定位器要加 `:visible`。

@@ -1,6 +1,6 @@
 # materials/
 
-Source materials and extracted content, one folder per test. **Everything here except this README is git-ignored**: the papers are Cambridge publications and must never be committed, pushed or built into an image.
+Source materials and extracted content, one folder per test. The papers are Cambridge publications. **Tracked in git, on purpose**, so a clone runs as it is: each test's `test.json`, `key.json` and `manifest.json` (plus the page images and database snapshot under `.data/`). **Not tracked**: source PDFs, audio, draft backups, speaking scripts. Keep the repository private, and never build any of this into an image.
 
 ```
 materials/

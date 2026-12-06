@@ -16,6 +16,7 @@
     "db:generate": "drizzle-kit generate",
     "db:migrate": "tsx scripts/migrate.ts",
     "db:check": "drizzle-kit check",
+    "db:counts": "tsx scripts/db-counts.ts",
     "secrets": "gitleaks git --config .gitleaks.toml --redact --no-banner --no-color -v",
     "check": "pnpm secrets && pnpm lint && pnpm typecheck && pnpm test && pnpm db:check",
     "prepare": "git rev-parse --git-dir >/dev/null 2>&1 && git config core.hooksPath .githooks || true",
