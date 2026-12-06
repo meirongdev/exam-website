@@ -1,6 +1,34 @@
 # 本地开发与演示
 
-## 准备
+## 快速开始：直接跑起当前服务
+
+"当前服务" = 本仓库的代码 + 一份数据包。数据包里是已经识别入库的试卷（Cambridge 版权素材，所以**不在 git 里**，要单独拿到）：目前 16 套阅读写作卷已发布，学生可以做；听力卷因为还没有音频，保持草稿。
+
+需要：git、Node.js 20.9 以上（已在 Node 26 上验证）、pnpm（版本见 `package.json` 的 `packageManager`，当前 12.26.0）。不需要数据库服务，也不需要模型。
+
+```bash
+git clone git@github.com:meirongdev/exam-website.git && cd exam-website
+pnpm install
+tar -xzf /path/to/exam-runtime-data.tar.gz     # 在仓库根目录解压，得到 .data/pglite 和 .data/assets
+printf 'ADMIN_PASSWORD=自己设一个\nAUTH_SECRET=%s\n' "$(openssl rand -base64 48)" > .env.local
+pnpm dev                                       # http://localhost:3000，首次打开页面要编译几秒
+```
+
+然后：
+
+1. 打开 http://localhost:3000/admin/login，用 `ADMIN_PASSWORD` 登录，能看到所有已入库的试卷。
+2. 数据包里**没有学生账号**：在 `/admin/students` 创建一个（用户名、姓名、初始密码至少 6 位）。
+3. 学生在 http://localhost:3000/login 登录，就能看到已发布的试卷，可以考试、练习、交卷看成绩。
+
+几点说明：
+
+- 换端口：`PORT=3100 pnpm dev`。
+- 数据库是内嵌的 PGlite（目录 `.data/pglite`），**同一时间只能有一个进程使用**：要导入试卷或套用答案键，先停掉 `pnpm dev`。
+- 数据包里没有密码和密钥，`.env.local` 每台机器自己建（已被 git 忽略）。
+- 没有数据包、只想看看效果：用 `pnpm demo`（见下面"方式一"），它自带合成数据，不需要任何真实资料。
+- 数据包怎么打、怎么更新：见下面"制作和更新数据包"。生产部署见 [`system-design.md`](system-design.md) §6.1。
+
+## 准备（开发者）
 
 - Node.js 20.9 以上（Next.js 16 的要求）、pnpm（版本见 `package.json` 的 `packageManager`）。
 - `pnpm install`（会通过 `prepare` 启用 `.githooks/` 里的 git hooks）
@@ -67,35 +95,24 @@ pnpm demo              # 默认 3000 端口；PORT=3100 pnpm demo 可改端口
 
 6. 在 `/admin/students` 创建学生账号，学生用 `/login` 登录，只能看到已发布的试卷。
 
-## 方式三：在另一台机器上直接运行（数据包）
+## 制作和更新数据包
 
-试卷内容是 Cambridge 的受版权保护资料，**不进 git**。代码从仓库 clone，数据用单独的压缩包带过去。
+试卷内容是 Cambridge 的受版权保护资料，**不进 git**，换机器时用单独的压缩包带过去（解压和运行见上面的"快速开始"）。
 
-在原机器上打包（先停掉 `pnpm dev`，PGlite 是单进程的）：
+在有数据的机器上打包。先停掉 `pnpm dev`（PGlite 是单进程的），数据有变化后重新打一次：
 
 ```bash
 mkdir -p .data/bundles
-tar -czf .data/bundles/exam-runtime-data.tar.gz .data/pglite .data/assets          # 数据库 + 页面图/裁图/音频：解压即可运行
-tar -czf .data/bundles/exam-materials.tar.gz --exclude='materials/README.md' materials   # 可选：原始 PDF、test.json、key.json，用于重新导入
-(cd .data/bundles && shasum -a 256 *.tar.gz > SHA256SUMS)
-```
-
-在目标机器上：
-
-```bash
-git clone git@github.com:meirongdev/exam-website.git && cd exam-website
-pnpm install
-tar -xzf exam-runtime-data.tar.gz                   # 得到 .data/pglite 和 .data/assets
-tar -xzf exam-materials.tar.gz                      # 可选，得到 materials/
-printf 'ADMIN_PASSWORD=自己设一个\nAUTH_SECRET=%s\n' "$(openssl rand -base64 48)" > .env.local
-pnpm dev                                            # 或 pnpm build && pnpm start
+tar -czf .data/bundles/exam-runtime-data.tar.gz .data/pglite .data/assets          # 数据库 + 页面图/裁图/音频：解压即可运行（约 100 MB）
+tar -czf .data/bundles/exam-materials.tar.gz --exclude='materials/README.md' materials   # 可选：原始 PDF、test.json、key.json，用于重新导入（约 160 MB）
+(cd .data/bundles && shasum -a 256 *.tar.gz > SHA256SUMS)                           # 拷贝后用 shasum -a 256 -c SHA256SUMS 校验
 ```
 
 注意：
 
-- 数据包里**没有**密码和密钥：`ADMIN_PASSWORD`、`AUTH_SECRET` 要在目标机器上重新设；也**没有**学生账号，登录后台后在 `/admin/students` 创建。
-- 数据库是 PGlite 的目录格式，依赖 `pnpm-lock.yaml` 里锁定的 `@electric-sql/pglite` 版本，所以要用仓库里的 lockfile 安装。
-- 数据包只能放在你自己的机器和存储上，不要提交、推送，也不要打进镜像。
+- 包里没有密码、密钥和学生账号（当前真实库本来也没有学生）。
+- 数据库是 PGlite 的目录格式，依赖 `pnpm-lock.yaml` 里锁定的 `@electric-sql/pglite` 版本，所以目标机器要用仓库里的 lockfile 安装（`pnpm install` 默认就是）。
+- 包只能放在你自己的机器和存储上，**不要提交、推送，也不要打进镜像**。`.data/bundles/` 已被 git 忽略；pre-commit 还会拦截 `.data/`、`materials/` 和 PDF。
 
 ## 常用命令
 
