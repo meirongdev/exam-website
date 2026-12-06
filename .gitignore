@@ -1,0 +1,65 @@
+# ---- dependencies ----
+/node_modules
+/.pnp
+.pnp.*
+.yarn/*
+!.yarn/patches
+!.yarn/plugins
+!.yarn/releases
+!.yarn/versions
+.pnpm-store/
+
+# ---- Next.js / build ----
+/.next/
+/out/
+/build
+/dist
+next-env.d.ts
+*.tsbuildinfo
+
+# ---- tests ----
+/coverage
+/test-results/
+/playwright-report/
+/blob-report/
+/playwright/.cache/
+
+# ---- local data (DB, rendered pages, crops, audio, import drafts) ----
+# Exam content is copyrighted (Cambridge) and must never be committed.
+/.data/
+/materials/*
+!/materials/README.md
+*.pdf
+*.mp3
+*.m4a
+*.wav
+
+# ---- env / secrets ----
+.env*
+!.env.example
+*.pem
+*.key
+secrets*.yaml
+!deploy/**/secrets*.enc.yaml
+
+# ---- logs ----
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
+*.log
+
+# ---- OS / editors ----
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+*.swp
+
+# ---- hosting ----
+.vercel
+
+# ---- Claude Code local settings ----
+.claude/settings.local.json

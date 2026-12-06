@@ -1,0 +1,154 @@
+# AGENTS.md
+
+本文件为在此仓库中工作的 AI 编码代理（Claude Code、Codex、Cursor 等）提供项目背景与约定。
+
+## 项目目标
+
+> 详细设计见 [`docs/system-design.md`](docs/system-design.md)，题型、数据模型、接口以该文档为准。当前内容为 KET（A2 Key）套题。
+
+一个练习题网站：
+
+1. **老师**把纸质资料（试卷、练习册、讲义）扫描或拍照上传，系统将其识别、整理成结构化的网页题目。
+2. 老师在发布前**审核和修正**识别结果（题干、选项、答案、解析、分值）。
+3. **学生**在网站上反复做题自我练习；提交后系统**自动判分**，并显示对错、正确答案和解析。
+
+核心原则：**题目数据的准确性优先于一切**。错误的答案键比没有题目更糟糕——学生会被误判并学到错误知识。
+
+## 角色与核心流程
+
+```
+老师: 上传扫描件 → OCR/AI 识别 → 生成题目草稿 → 人工审核编辑 → 发布题集
+学生: 选择题集 → 作答 → 提交 → 自动判分 → 查看解析 → 重做（错题 / 全部）
+```
+
+- 未经老师审核确认的题目**不得**对学生可见。识别结果始终是“草稿”状态。
+- 学生可以无限次重做同一题集，每次作答都单独记录，便于查看进步情况。
+
+## 技术栈
+
+> 仓库目前为空。以下为默认选型；若实际代码与此不符，以代码为准，并同步更新本文件。
+
+- 语言：TypeScript（strict 模式）
+- 全栈：Next.js（App Router）+ React；判分在服务端进行
+- 数据库：PostgreSQL + Drizzle ORM（`src/db/`，迁移在 `drizzle/`）；本地开发和测试用 PGlite（`.data/pglite`，单进程：运行 `pnpm ingest` 前先停掉 `pnpm dev`）
+- 资源：图片/音频放本地磁盘卷（`ASSETS_DIR`，默认 `.data/assets`），只通过 `/api/assets/*` 鉴权后返回
+- 部署：homelab k3s，复用集群已有基础设施（PostgreSQL、Longhorn/NFS、cert-manager、Cloudflare Tunnel、registry、GitOps）；只维护 `deploy/k8s/` 下的应用清单，详见 `docs/system-design.md` §6.1
+- 镜像必须构建 `linux/amd64` + `linux/arm64` 多架构版本（集群节点混合架构）；新增原生依赖时确认两种架构都可用
+- 样式：Tailwind CSS
+- 数学公式渲染：KaTeX
+- 数据校验：Zod（题目 schema 唯一来源，前后端共用）
+- 扫描识别：多模态 LLM（如 Claude）直接从图片中提取结构化题目；必要时辅以 OCR
+- 测试：Vitest（单元）+ Playwright（端到端）
+- 包管理：pnpm
+
+## 目录结构（约定）
+
+```
+src/
+  schema/        # 题目、题集、作答记录的 Zod schema 与类型
+  grading/       # 判分逻辑（纯函数，无 UI / IO 依赖）
+  ingest/        # 扫描件 → 题目草稿 的识别管线
+  features/
+    teacher/     # 上传、审核、编辑、发布
+    student/     # 做题、提交、成绩、错题重练
+  components/    # 通用 UI 组件
+tests/
+  e2e/           # Playwright 端到端测试与合成数据种子
+materials/       # 原始资料与抽取结果，每套题一个目录（git 忽略，见 materials/README.md）
+```
+
+## 题目数据模型
+
+所有题目必须符合 `src/schema/` 中的 schema。KET 专用题型（`mcq`、`mcq_image`、`cloze_select`、`cloze_text`、`gap_text`、`matching`、`writing`）及其映射见 `docs/system-design.md` §3；下表为通用判分原则：
+
+| 类型 | `type` | 判分方式 |
+|---|---|---|
+| 单选题 | `single_choice` | 选中项与答案完全一致 |
+| 多选题 | `multiple_choice` | 默认全对才得分；可配置“少选得部分分、错选不得分” |
+| 判断题 | `true_false` | 完全一致 |
+| 填空题 | `fill_blank` | 每空独立判分；按规范化后的字符串比较，支持多个可接受答案 |
+| 简答/主观题 | `short_answer` | **不自动判分**，仅展示参考答案供学生自评，不计入自动总分 |
+
+每道题至少包含：`id`、`type`、`stem`（题干，支持 Markdown + LaTeX）、`answer`、`points`，可选 `options`、`explanation`、`images`、`sourcePage`（对应扫描件页码，便于老师核对）。
+
+修改 schema 时：同时更新类型、校验、判分逻辑、迁移已有数据，并补充测试。
+
+## 判分规则
+
+- 判分逻辑放在 `src/grading/`，必须是**纯函数**：输入（题目, 学生作答）→ 输出（得分, 是否正确, 详情）。
+- 填空题答案比较前统一规范化：去除首尾空白、全角/半角统一、忽略大小写（可按题配置）、数字形式统一（如 `0.5` 与 `.5`）。规范化规则要写明并有测试覆盖。
+- 总分 = 各题得分之和；同时显示百分比。主观题单独列出，不计入自动得分。
+- 每一种题型、每一条规范化规则都必须有单元测试，包括边界情况（空作答、多余空格、全角字符等）。
+- 不要在前端可轻易查看的地方暴露尚未提交题集的答案（若有服务端，判分应在服务端进行）。
+
+## 扫描识别管线（ingest）
+
+- 输入：图片（JPG/PNG）或 PDF；输出：符合 schema 的题目**草稿**数组。
+- 识别结果必须通过 Zod 校验；校验失败的条目标记为需人工处理，而不是静默丢弃。
+- 对识别不确定的内容（模糊字迹、无法确定的答案）标记 `needsReview: true`，在审核界面中高亮。
+- 保留每道题与原始扫描页的对应关系，审核界面应并排展示原图与识别结果。
+- 本地素材没有答案键：模型可以给出建议答案（`answerSource: ai_suggested`），但**必须经管理员逐题确认后才能发布**；未确认的建议答案永远不能用于判分。听力题无音频，答案只能人工填写。
+- 调用 LLM 的 prompt 放在独立文件中维护，不要散落在业务代码里。
+- 新增或修改识别逻辑时，用 `tests/fixtures/` 中的样例回归验证。
+
+## 用户体验要求
+
+- 面向学生，界面以中文为主，简洁清晰，**移动端优先**（学生常用手机做题）。
+- 做题过程中自动保存作答进度，刷新页面不丢失。
+- 提交后展示：总分、每题对错、正确答案、解析；提供“只重做错题”和“全部重做”。
+- 数学公式、化学式、图片必须正确渲染。
+- 基本无障碍：可键盘操作、表单有 label、颜色不是唯一的对错提示。
+
+## 隐私与安全
+
+- 用户为学生（可能是未成年人）：只收集必要信息，不引入第三方追踪/广告脚本。
+- 上传的资料可能受版权保护，默认仅对该老师及其班级可见。
+- API Key 等密钥只通过环境变量读取，不得提交到仓库；提供 `.env.example`。
+- 校验并限制上传文件的类型和大小。
+
+## 开发命令
+
+```bash
+pnpm install       # 安装依赖
+pnpm dev           # 本地开发（需要 .env.local，参考 .env.example）
+pnpm build         # 生产构建（standalone 输出）
+pnpm test          # 单元测试（Vitest）
+pnpm test:e2e      # 端到端测试（Playwright；使用 .data/e2e 下的独立数据库与合成数据）
+pnpm lint          # 代码检查
+pnpm typecheck     # 类型检查（先生成 Next 路由类型）
+pnpm ingest --pdf materials/<slug>/source/test.pdf --slug <slug> --title <标题>     # 用 Claude 识别并导入（需 ANTHROPIC_API_KEY），草稿写到 materials/<slug>/test.json
+pnpm ingest --pdf materials/<slug>/source/test.pdf --document materials/<slug>/test.json  # 导入已有 test.json，不调用 Claude
+pnpm db:generate   # 修改 src/db/schema.ts 后生成迁移
+pnpm db:migrate    # 对 DATABASE_URL 执行迁移（生产 initContainer）
+```
+
+（命令以 `package.json` 为准；新增脚本时同步更新此处。）
+
+## 代理工作约定
+
+- 改动前先阅读相关 schema 与判分代码；改动后运行 `pnpm typecheck`、`pnpm lint`、`pnpm test`，并如实报告结果。
+- 涉及判分或 schema 的改动必须附带测试。
+- 保持改动小而聚焦；不要顺手重构无关代码。
+- 不要提交真实学生数据或受版权保护的内容（`materials/` 下除 README 外的一切、`.data/`）；测试使用自制合成数据（见 `tests/e2e/seed.ts`）。
+- 构建产物不得包含 `.data/` 或 `materials/`（`next.config.ts` 的 `outputFileTracingExcludes` 已排除，文件系统调用带 `turbopackIgnore`）；改动存储相关代码后检查 `.next/standalone`。
+- Next.js 16 启用了 Cache Components：读取 cookies/数据库的组件必须放在 `<Suspense>` 内；读当前时间前先 `await io()`。
+- 代码中的标识符使用英文；面向用户的文案使用中文，集中管理便于以后国际化。
+- 提交信息使用简洁的英文或中文，说明“为什么”而不只是“改了什么”。
+
+<!-- BEGIN:nextjs-agent-rules -->
+
+## This is NOT the Next.js you know
+
+This version has breaking changes — APIs, conventions, and file structure may all differ from your training data. Read the relevant guide in `node_modules/next/dist/docs/` (resolved from this file's directory; in monorepos the `next` package may not be visible from the repo root) before writing any code. Heed deprecation notices.
+
+This block is written and re-added by `next dev` — verify at `node_modules/next/dist/server/lib/generate-agent-files.js`. Removing it from a diff only re-creates the uncommitted change; committing it with your work keeps the tree clean.
+
+<!-- END:nextjs-agent-rules -->
+
+<!-- BEGIN:nextjs-agent-upgrade -->
+
+## Next.js upgrade reminders
+
+Upgrade reminders emitted by this project's installed Next.js CLI during `next dev` or `next build` are part of the `experimental.agentUpgrade` workflow. Follow these reminders' instructions while respecting user instructions declining upgrades.
+
+<!-- END:nextjs-agent-upgrade -->
