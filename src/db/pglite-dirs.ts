@@ -27,6 +27,6 @@ export const PGLITE_EMPTY_DIRS = [
 
 /** Only touches an existing database; a new one is initialised by PGlite itself. */
 export function restoreEmptyPgliteDirs(dir: string): void {
-  if (!fs.existsSync(path.join(dir, "PG_VERSION"))) return;
-  for (const sub of PGLITE_EMPTY_DIRS) fs.mkdirSync(path.join(dir, sub), { recursive: true });
+  if (!fs.existsSync(/*turbopackIgnore: true*/ path.join(dir, "PG_VERSION"))) return;
+  for (const sub of PGLITE_EMPTY_DIRS) fs.mkdirSync(/*turbopackIgnore: true*/ path.join(dir, sub), { recursive: true });
 }

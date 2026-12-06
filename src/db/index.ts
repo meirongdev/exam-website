@@ -16,7 +16,9 @@ import * as schema from "./schema";
  */
 export type Db = NodePgDatabase<typeof schema>;
 
-const MIGRATIONS = path.join(process.cwd(), "drizzle");
+// process.cwd() paths are runtime data: /*turbopackIgnore: true*/ keeps the build from tracing
+// (and the standalone output from shipping) the whole project directory, as in storage/.
+const MIGRATIONS = path.join(/*turbopackIgnore: true*/ process.cwd(), "drizzle");
 
 type Holder = { db?: Promise<Db> };
 const holder = globalThis as typeof globalThis & { __examDb?: Holder };
@@ -25,10 +27,14 @@ holder.__examDb ??= {};
 async function connect(): Promise<Db> {
   const url = process.env.DATABASE_URL;
   if (url) {
-    return drizzlePg(new Pool({ connectionString: url, max: 10 }), { schema });
+    const pool = new Pool({ connectionString: url, max: Number(process.env.DATABASE_POOL_MAX) || 10 });
+    // An idle client can be killed by the server (restart, revoked credentials). pg emits that as
+    // an 'error' event on the pool; with no listener Node treats it as uncaught and exits.
+    pool.on("error", (err) => console.error("postgres pool error (idle client)", err));
+    return drizzlePg(pool, { schema });
   }
-  const dir = process.env.PGLITE_DIR ?? path.join(process.cwd(), ".data", "pglite");
-  fs.mkdirSync(path.dirname(dir), { recursive: true });
+  const dir = process.env.PGLITE_DIR ?? path.join(/*turbopackIgnore: true*/ process.cwd(), ".data", "pglite");
+  fs.mkdirSync(/*turbopackIgnore: true*/ path.dirname(dir), { recursive: true });
   restoreEmptyPgliteDirs(dir); // a snapshot restored from git has lost its empty directories
   const client = new PGlite(dir);
   const db = drizzlePglite(client, { schema });
