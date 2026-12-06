@@ -182,6 +182,33 @@ test("students cannot see full scans, admin pages, or other content", async ({ p
   await expect(page).toHaveURL(/\/admin\/login/);
 });
 
+test("assets are cached privately and revalidated by ETag, and a stranger never gets a 304", async ({ page, playwright, baseURL }) => {
+  await login(page);
+  await page.getByRole("link", { name: /E2E Student Test/ }).click();
+  await page.getByRole("button", { name: "开始" }).click();
+  const src = await page.locator("#part-top img").first().getAttribute("src");
+  expect(src).toMatch(/^\/api\/assets\/tests\/e2e-student\/crops\//);
+
+  const first = await page.request.get(src!);
+  expect(first.status()).toBe(200);
+  // `private`: a shared cache (Cloudflare's edge, a proxy) must never keep a copy of exam material.
+  expect(first.headers()["cache-control"]).toMatch(/\bprivate\b/);
+  expect(first.headers()["cache-control"]).not.toMatch(/\bpublic\b|s-maxage/);
+  const etag = first.headers()["etag"];
+  expect(etag).toBeTruthy();
+
+  const revalidated = await page.request.get(src!, { headers: { "If-None-Match": etag } });
+  expect(revalidated.status()).toBe(304);
+  expect(await revalidated.body()).toHaveLength(0);
+  expect((await page.request.get(src!, { headers: { "If-None-Match": '"something-else"' } })).status()).toBe(200);
+
+  // Not logged in: the validator must not be honoured, so it cannot be used to probe for content.
+  const stranger = await playwright.request.newContext({ baseURL });
+  expect((await stranger.get(src!, { headers: { "If-None-Match": etag } })).status()).toBe(401);
+  expect((await stranger.get(src!)).status()).toBe(401);
+  await stranger.dispose();
+});
+
 test("answers that could not be saved survive a reload and are sent once the connection is back", async ({ page }) => {
   await login(page);
   await page.getByRole("link", { name: /E2E Student Test/ }).click();

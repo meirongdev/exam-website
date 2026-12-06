@@ -1,53 +1,74 @@
-import fs from "node:fs/promises";
 import path from "node:path";
+import { ByteCache, type CachedAsset } from "./byte-cache";
+import { createFsStore } from "./fs-store";
+import { createS3Client, createS3Store, s3ConfigFromEnv } from "./s3-store";
+import { mimeFor, normalizeAssetKey, type AssetStore } from "./store";
 
-// Asset paths are runtime data (the PVC), never build inputs: every filesystem
-// call carries /*turbopackIgnore: true*/ so the build does not trace — and ship —
-// the project directory (which may hold copyrighted scans under .data/).
+export { AssetNotFoundError, InvalidAssetPathError, mimeFor, normalizeAssetKey } from "./store";
+export type { CachedAsset } from "./byte-cache";
 
 /**
- * Local-disk asset storage (k3s: a PVC mounted at ASSETS_DIR).
- * Paths are always relative to ASSETS_DIR; anything escaping it is rejected.
+ * Asset storage for page images, crops and audio. Paths are always relative
+ * (`tests/<slug>/crops/c1.png`) and anything that would escape the store is rejected.
+ *
+ * - S3_BUCKET set → S3-compatible object storage (homelab: Garage), see s3ConfigFromEnv.
+ * - otherwise → local disk under ASSETS_DIR (development, tests, demo).
  */
+
+/** Root of the local-disk store. Unused when S3 is configured. */
 export function assetsDir(): string {
-  return process.env.ASSETS_DIR ?? path.join(process.cwd(), ".data", "assets");
+  return process.env.ASSETS_DIR ?? path.join(/*turbopackIgnore: true*/ process.cwd(), ".data", "assets");
 }
 
-export function resolveAsset(rel: string): string {
-  const root = path.resolve(/*turbopackIgnore: true*/ assetsDir());
-  const full = path.resolve(/*turbopackIgnore: true*/ root, rel);
-  if (full !== root && !full.startsWith(root + path.sep)) {
-    throw new Error(`asset path escapes assets dir: ${rel}`);
+let s3: { bucket: string; store: AssetStore } | undefined;
+
+function store(): AssetStore {
+  const cfg = s3ConfigFromEnv();
+  if (!cfg) return createFsStore(assetsDir());
+  if (s3?.bucket !== cfg.bucket) s3 = { bucket: cfg.bucket, store: createS3Store(createS3Client(cfg), cfg.bucket) };
+  return s3.store;
+}
+
+/**
+ * In-memory copy of recently served files. ASSET_CACHE_MB sizes it (default 64, 0 turns it off).
+ * Entries expire after ten minutes, which bounds how long a file replaced by another process
+ * (the import CLI) can be served stale; writes made by this process invalidate at once.
+ */
+let served: ByteCache | undefined;
+function servedCache(): ByteCache {
+  if (!served) {
+    const mb = Number(process.env.ASSET_CACHE_MB ?? 64);
+    const maxBytes = Number.isFinite(mb) && mb > 0 ? Math.floor(mb * 1024 * 1024) : 0;
+    served = new ByteCache({ maxBytes, maxEntryBytes: Math.min(8 * 1024 * 1024, Math.floor(maxBytes / 4)), ttlMs: 10 * 60_000 });
   }
-  return full;
+  return served;
 }
 
+/** Returns the canonical key the asset was stored under. */
 export async function writeAsset(rel: string, data: Buffer): Promise<string> {
-  const full = resolveAsset(rel);
-  await fs.mkdir(/*turbopackIgnore: true*/ path.dirname(full), { recursive: true });
-  await fs.writeFile(/*turbopackIgnore: true*/ full, data);
-  return rel;
+  const key = normalizeAssetKey(rel);
+  await store().write(key, data, mimeFor(key));
+  servedCache().delete(key);
+  return key;
 }
 
+/** Throws AssetNotFoundError when there is no such asset. */
 export async function readAsset(rel: string): Promise<Buffer> {
-  return fs.readFile(/*turbopackIgnore: true*/ resolveAsset(rel));
+  return store().read(normalizeAssetKey(rel));
 }
 
+/**
+ * For the HTTP route: like readAsset, but from the in-memory cache when it can, with a
+ * validator for 304 responses. Throws AssetNotFoundError when there is no such asset.
+ */
+export async function readAssetForServing(rel: string): Promise<CachedAsset> {
+  const key = normalizeAssetKey(rel);
+  return servedCache().get(key, () => store().read(key));
+}
+
+/** Removes everything below the directory-like key `rel`. */
 export async function removeAssetDir(rel: string): Promise<void> {
-  await fs.rm(/*turbopackIgnore: true*/ resolveAsset(rel), { recursive: true, force: true });
-}
-
-const MIME: Record<string, string> = {
-  ".png": "image/png",
-  ".jpg": "image/jpeg",
-  ".jpeg": "image/jpeg",
-  ".webp": "image/webp",
-  ".mp3": "audio/mpeg",
-  ".m4a": "audio/mp4",
-  ".wav": "audio/wav",
-  ".pdf": "application/pdf",
-};
-
-export function mimeFor(rel: string): string {
-  return MIME[path.extname(rel).toLowerCase()] ?? "application/octet-stream";
+  const key = normalizeAssetKey(rel);
+  await store().removeDir(key);
+  servedCache().deletePrefix(`${key}/`);
 }
