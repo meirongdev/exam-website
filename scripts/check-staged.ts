@@ -5,7 +5,6 @@
  *   pnpm exec tsx scripts/check-staged.ts
  *
  * SKIP_CHECKS=migration,tests,lockfile skips those rule checks for one commit.
- * COMMIT_DATA=1 allows the database snapshot (.data/pglite) in this commit.
  * The paths and secrets checks can only be bypassed with `git commit --no-verify`.
  */
 import { execFileSync } from "node:child_process";
@@ -44,7 +43,7 @@ for (const file of files) {
 
 const skip = parseSkip(process.env.SKIP_CHECKS);
 const problems: Problem[] = [
-  ...checkPaths(files, { allowDatabaseSnapshot: process.env.COMMIT_DATA === "1" }),
+  ...checkPaths(files),
   ...checkSecrets(parseAddedLines(git("diff", "--cached", "-U0", "--no-color", "--no-renames", "--diff-filter=ACMT"))),
   ...checkMigration(files),
   ...checkTests(files),

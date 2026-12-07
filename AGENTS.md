@@ -128,10 +128,9 @@ pnpm ingest --pdf materials/<slug>/source/test.pdf --slug <slug> --title <标题
 pnpm ingest --pdf materials/<slug>/source/test.pdf --document materials/<slug>/test.json  # 导入已有 test.json，不调用模型
 pnpm apply-key --document materials/<slug>/test.json --key materials/<slug>/source/key.pdf   # 用答案键 PDF 填答案（answer_key；与 AI 建议不一致的题会被标记复核）；--sheet key.json 不调用模型
 pnpm sync-keys [--write] [--publish] [slug…]   # 把 test.json 里来自答案键的答案写进已导入的试卷（不重导）；--publish 发布没有阻塞项的试卷；停掉 pnpm dev 后运行
-pnpm db:counts     # 各表行数；students/attempts/responses 非 0 说明库里有学生数据，不能提交快照（先停 pnpm dev）
 pnpm db:generate   # 修改 src/db/schema.ts 后生成迁移
 pnpm db:migrate    # 对 DATABASE_URL 执行迁移（生产：部署前由运维从工作站执行，Pod 和镜像都不建表；带 advisory lock）
-pnpm migrate-data  # 把本地快照的试卷数据和素材迁到 DATABASE_URL + S3（一次性，带 --dry-run 和核对；见 deploy/README.md §5）
+pnpm migrate-data  # 把本地快照的试卷数据和素材迁到 DATABASE_URL + S3（一次性，默认干跑，带核对；见 deploy/README.md §5）
 pnpm s3:check      # 对 S3_ENDPOINT/S3_BUCKET 指向的存储做读写/分页/批量删除往返检查（只写 _s3check/ 前缀；--bulk 写 1001 个对象）；只能指向 homelab 集群里的 Garage，见下
 ```
 
@@ -141,12 +140,10 @@ pnpm s3:check      # 对 S3_ENDPOINT/S3_BUCKET 指向的存储做读写/分页/�
 
 - 改动前先阅读相关 schema 与判分代码；改动后运行 `pnpm typecheck`、`pnpm lint`、`pnpm test`，并如实报告结果。
 - 涉及判分或 schema 的改动必须附带测试。
-- 仓库带 git hooks（`.githooks/`，`pnpm install` 时由 `prepare` 启用）：pre-commit 检查暂存内容（拦截 PDF/音频、`.env*`、`scripts/tmp-*`、`materials/` 与 `.data/` 里入库范围之外的文件，数据库快照要 `COMMIT_DATA=1`，并用 gitleaks 扫描暂存 diff 里的密钥，未安装 gitleaks 时拒绝提交；`src/db/schema.ts` 须带迁移、`src/grading|schema` 须带测试、依赖变更须带 lockfile）；pre-push 运行 `pnpm check`（含整个历史的 gitleaks 扫描）。发现密钥时从暂存区移除并视为已泄露、先轮换，误报用行尾 `# gitleaks:allow` 或 `.gitleaksignore`，不要放宽 `.gitleaks.toml`。被拦截时先修问题，不要用 `--no-verify` 绕过；迁移/测试/lockfile 三类规则确实不适用时用 `SKIP_CHECKS=migration,tests,lockfile`。
+- 仓库带 git hooks（`.githooks/`，`pnpm install` 时由 `prepare` 启用）：pre-commit 检查暂存内容（拦截 PDF/音频、`.env*`、`scripts/tmp-*`、`materials/`（除 README.md）与 `.data/` 下的一切，并用 gitleaks 扫描暂存 diff 里的密钥，未安装 gitleaks 时拒绝提交；`src/db/schema.ts` 须带迁移、`src/grading|schema` 须带测试、依赖变更须带 lockfile）；pre-push 运行 `pnpm check`（含整个历史的 gitleaks 扫描）。发现密钥时从暂存区移除并视为已泄露、先轮换，误报用行尾 `# gitleaks:allow` 或 `.gitleaksignore`，不要放宽 `.gitleaks.toml`。被拦截时先修问题，不要用 `--no-verify` 绕过；迁移/测试/lockfile 三类规则确实不适用时用 `SKIP_CHECKS=migration,tests,lockfile`。
 - **素材只放 homelab k3s 里的服务**：禁止用本机的 `aws` CLI、本地 MinIO/Garage 或任何云 S3 处理真实试卷数据（版权素材）。需要对真实数据操作 S3/数据库时，只用集群里的 Garage（namespace `garage`）和 `apps-pg`（`databases`），`kubectl` 一律显式带 `--context k3s-homelab`（kubeconfig 里还有真实的 AWS EKS context，绝不能指向它）。创建 bucket/key 等会改动集群共享状态的操作先问用户
-- 迁移到服务器、素材进 S3、数据迁移全部验证完之前，**不要删除**入库的试卷数据（`.data/pglite`、`.data/assets`、`materials/*/{test,key,manifest}.json`）；清理清单与顺序见 `deploy/README.md` §6，删除前先列清单让用户确认。清除 git 历史（filter-repo + force push）是对外可见的操作，需要另外征得同意
 - 保持改动小而聚焦；不要顺手重构无关代码。
-- 试卷数据是**有意入库**的（为了 clone 后直接运行）：`.data/pglite`（数据库快照）、`.data/assets`（页面图和裁图）、`materials/<slug>/{test,key,manifest}.json`。仓库因此必须保持私有。其余仍不提交：原始 PDF、音频、草稿备份、`.data/` 下的 demo/e2e/preview/bundles、`.env*`。
-- 数据库快照里一旦有学生账号或作答记录，就是真实学生数据，**不得提交**：pre-commit 默认拦截 `.data/pglite`，只有确认库里只有试卷内容、确实要更新快照时才用 `COMMIT_DATA=1 git commit`（提交前先查 `students`、`attempts` 是否为空）。测试使用自制合成数据（见 `tests/e2e/seed.ts`）。
+- **仓库不含任何试卷数据**（2026-12-07 起，历史也已清理，仓库为 public）：页面图、题干、答案键、数据库快照都是受版权保护的素材或可能含学生数据，真实数据只在 homelab 的 `apps-pg` 和 Garage 里。本地的 `.data/`、`materials/`（除 README.md）被 `.gitignore` 忽略，pre-commit 一律拦截；原始 PDF、音频、草稿、`.env*` 同样不提交。本地开发和测试用自制的合成数据（`pnpm demo`、`tests/e2e/seed.ts`）。**不要把真实试卷内容写进测试、文档或代码注释**。
 - 构建产物不得包含 `.data/` 或 `materials/`，也不该带源码、文档、测试（`next.config.ts` 的 `outputFileTracingExcludes` 已排除，文件系统调用带 `turbopackIgnore`；Dockerfile 的构建期守卫会让构建失败）；改动存储相关代码或新增运行时读文件的代码后检查 `.next/standalone`，必要时跑 `scripts/smoke-image.sh <镜像>`。
 - Next.js 16 启用了 Cache Components：读取 cookies/数据库的组件必须放在 `<Suspense>` 内；读当前时间前先 `await io()`。
 - Next.js 16 会把最近访问的页面隐藏保留在 DOM 中：单选框 `name` 必须全局唯一（含作答 id 或用 `useId()`）；端到端测试的定位器要加 `:visible`。

@@ -1,6 +1,6 @@
 # materials/
 
-Source materials and extracted content, one folder per test. The papers are Cambridge publications. **Tracked in git, on purpose**, so a clone runs as it is: each test's `test.json`, `key.json` and `manifest.json` (plus the page images and database snapshot under `.data/`). **Not tracked**: source PDFs, audio, draft backups, speaking scripts. Keep the repository private, and never build any of this into an image.
+Local working folder for source materials and extracted content, one folder per test. The papers are Cambridge publications, so **nothing here is tracked in git except this README** (`.gitignore` and the pre-commit hook enforce it). The real data lives in the homelab services (database and Garage, see `deploy/README.md`); what you have here is a local working copy for importing and re-extracting. Never build any of this into an image.
 
 ```
 materials/

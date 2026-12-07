@@ -63,38 +63,25 @@ describe("checkPaths", () => {
     expect(checkPaths(added(...allowed))).toEqual([]);
   });
 
-  it("tracks the exam data a clone needs to run: page images, crops and each test's json files", () => {
-    const content = [
+  it("blocks every kind of exam data, wherever it is: nothing of it is tracked any more", () => {
+    const blocked = [
       ".data/assets/tests/ket10-test-1/pages/p1.png",
       ".data/assets/tests/ket10-test-1/crops/p1-da00f5b81675.png",
+      ".data/assets/tests/a/audio/1.mp3",
+      ".data/pglite/PG_VERSION",
+      ".data/pglite/base/5/1255",
       "materials/ket10-test-1/test.json",
       "materials/ket10-test-1/key.json",
       "materials/ket10-test-1/manifest.json",
-    ];
-    expect(checkPaths(added(...content))).toEqual([]);
-    // These images and json files are bigger than ordinary source files may be.
-    expect(checkPaths([{ status: "A", path: ".data/assets/tests/a/pages/p1.png", size: MAX_FILE_BYTES * 3 }])).toEqual([]);
-  });
-
-  it("does not let the allow-list leak: only those exact kinds of files, only at the repository root", () => {
-    const stillBlocked = [
       "materials/ket10-test-1/source/key.pdf",
-      "materials/ket10-test-1/notes/test.json",
       "materials/test.json",
       "nested/.data/assets/a.png",
-      ".data/assets/tests/a/audio/1.mp3",
     ];
-    for (const path of stillBlocked) expect(checkPaths(added(path)), path).toHaveLength(1);
+    for (const path of blocked) expect(checkPaths(added(path)), path).toHaveLength(1);
   });
 
-  it("takes the database snapshot only when the commit asks for it", () => {
-    const db = added(".data/pglite/PG_VERSION", ".data/pglite/base/5/1255");
-    const refused = checkPaths(db);
-    expect(refused).toHaveLength(1); // one message, however many snapshot files are staged
-    expect(refused[0].message).toContain("COMMIT_DATA=1");
-    expect(refused[0].message).toContain("2 个文件");
-    expect(checkPaths(db, { allowDatabaseSnapshot: true })).toEqual([]);
-    expect(checkPaths([{ status: "A", path: ".data/pglite/pg_wal/000000010000000000000001", size: MAX_FILE_BYTES * 16 }], { allowDatabaseSnapshot: true })).toEqual([]);
+  it("points at homelab as the place the real data lives", () => {
+    expect(checkPaths(added("materials/ket10-test-1/test.json"))[0].message).toContain("homelab");
   });
 
   it("does not complain about deleting a blocked file", () => {

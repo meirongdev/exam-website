@@ -55,32 +55,14 @@ export function parseSkip(env: string | undefined): Set<CheckName> {
 // paths: copyrighted material, local data, secrets files, scratch scripts
 // ---------------------------------------------------------------------------
 
-/**
- * Exam data that is tracked on purpose, so a fresh clone runs as it is:
- *  - page images and crops under .data/assets
- *  - the structured test.json / key.json / manifest.json of each test
- * Source PDFs and audio stay out (blocked below).
- */
-const TRACKED_CONTENT = [/^\.data\/assets\//, /^materials\/[^/]+\/(test|key|manifest)\.json$/];
 const MEDIA = /\.(pdf|mp3|m4a|wav)$/i;
-
-/**
- * The database snapshot is tracked too, but only on request: the same directory also holds student
- * accounts and attempts once the site is in use, so `git add -A` must never take it by accident.
- */
-const DATABASE_SNAPSHOT = /^\.data\/pglite\//;
-
-export interface PathOptions {
-  /** COMMIT_DATA=1: this commit is meant to refresh the database snapshot. */
-  allowDatabaseSnapshot?: boolean;
-}
 
 const BLOCKED_PATHS: { matches: (path: string) => boolean; reason: string }[] = [
   {
     matches: (p) => p.startsWith("materials/") && p !== "materials/README.md",
-    reason: "materials/ 里只有每套卷的 test.json、key.json、manifest.json 和 README.md 可以入库；原始 PDF、音频和草稿备份不行",
+    reason: "materials/ 里只有 README.md 可以入库；试卷的 json、PDF、音频和草稿都是受版权保护的素材，真实数据只放 homelab 的服务（见 deploy/README.md），本地副本留在被 .gitignore 忽略的目录里",
   },
-  { matches: (p) => /(^|\/)\.data\//.test(p), reason: ".data/ 是本地数据库和资源目录，不能入库" },
+  { matches: (p) => /(^|\/)\.data\//.test(p), reason: ".data/ 是本地数据库和资源目录（可能含版权素材和学生数据），不能入库" },
   { matches: (p) => MEDIA.test(p), reason: "PDF 和音频文件通常是受版权保护的扫描件或录音" },
   {
     matches: (p) => /(^|\/)\.env(\..*)?$/.test(p) && !p.endsWith(".env.example"),
@@ -89,27 +71,15 @@ const BLOCKED_PATHS: { matches: (path: string) => boolean; reason: string }[] = 
   { matches: (p) => /^scripts\/tmp-[^/]*$/.test(p), reason: "scripts/tmp-* 是临时调试脚本，不应入库" },
 ];
 
-export function checkPaths(files: StagedFile[], options: PathOptions = {}): Problem[] {
+export function checkPaths(files: StagedFile[]): Problem[] {
   const problems: Problem[] = [];
-  const snapshotFiles: string[] = [];
   for (const file of files.filter(isPresent)) {
-    if (TRACKED_CONTENT.some((re) => re.test(file.path)) && !MEDIA.test(file.path)) continue; // audio and PDFs never
-    if (DATABASE_SNAPSHOT.test(file.path)) {
-      if (!options.allowDatabaseSnapshot) snapshotFiles.push(file.path);
-      continue;
-    }
     const rule = BLOCKED_PATHS.find((r) => r.matches(file.path));
     if (rule) problems.push({ check: "paths", message: `${file.path}：${rule.reason}` });
     else if (file.size !== undefined && file.size > MAX_FILE_BYTES) {
       const mb = (file.size / 1024 / 1024).toFixed(1);
       problems.push({ check: "paths", message: `${file.path}：${mb} MB，超过 ${MAX_FILE_BYTES / 1024 / 1024} MB 上限` });
     }
-  }
-  if (snapshotFiles.length) {
-    problems.push({
-      check: "paths",
-      message: `.data/pglite（${snapshotFiles.length} 个文件，如 ${snapshotFiles[0]}）：数据库快照里可能有学生账号和作答记录，默认不提交。先用 pnpm db:counts 确认只含试卷内容，确实要更新快照时用 COMMIT_DATA=1 git commit`,
-    });
   }
   return problems;
 }

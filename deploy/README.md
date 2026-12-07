@@ -21,7 +21,7 @@ Cloudflare Tunnel → Cilium Gateway → exam-website (1 副本) ──▶ apps-
 
 | 项 | 状态 | 怎么验证的 |
 |---|---|---|
-| 单元测试（200 个）、类型检查、lint | ✅ | `pnpm test` / `pnpm typecheck` / `pnpm lint` |
+| 单元测试（199 个）、类型检查、lint | ✅ | `pnpm test` / `pnpm typecheck` / `pnpm lint` |
 | 端到端（11 个，真实浏览器） | ✅ | `pnpm test:e2e`，含学生作答全流程、发布/取消发布、资源缓存头与 304 |
 | 镜像构建（arm64，原生） | ✅ | `docker build .`；构建期守卫保证镜像里没有试卷数据和源码 |
 | 镜像冒烟（对已建好表的库启动、非 root + 只读根文件系统、探针、登录门禁、数据库中断后自动恢复） | ✅ arm64 | `scripts/smoke-image.sh <镜像>`，用的是一次性、无真实数据的 PostgreSQL 容器 |
