@@ -2,10 +2,13 @@
 # Smoke test of a built image against a real PostgreSQL. Run by CI for every architecture
 # and usable locally:  scripts/smoke-image.sh exam-website:local
 #
-# It checks what the cluster relies on: the migration bundle (twice, the second run must be a
-# no-op), startup as a non-root user on a read-only filesystem, the probes, the login gate on
-# assets, and that losing and regaining the database neither kills the process nor needs a restart.
+# It checks what the cluster relies on: startup as a non-root user on a read-only filesystem
+# against a database that already has its schema (the image does not create tables: in production
+# the database is initialised before the deploy), the probes, the login gate on assets, and that
+# losing and regaining the database neither kills the process nor needs a restart.
 set -euo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
 
 image="${1:?usage: $0 <image>}"
 id="$$"
@@ -43,13 +46,13 @@ sleep 3
 wait_for 60 "postgres (after init)" docker exec "$pg" pg_isready -U postgres -d exam
 db_url="postgres://postgres:smoke@$pg:5432/exam"
 
-echo "== migrations"
-docker run --rm --network "$net" -e DATABASE_URL="$db_url" "$image" node migrate.mjs
-second="$(docker run --rm --network "$net" -e DATABASE_URL="$db_url" "$image" node migrate.mjs)"
-echo "$second"
+echo "== schema (applied from outside the image, like the pre-deploy step)"
+for f in "$root"/drizzle/*.sql; do
+  docker exec -i "$pg" psql -U postgres -d exam -v ON_ERROR_STOP=1 -q < "$f" >/dev/null || fail "applying $(basename "$f")"
+done
 tables="$(docker exec "$pg" psql -U postgres -d exam -Atc "select count(*) from information_schema.tables where table_schema='public' and table_name in ('tests','papers','items','students','attempts','responses')")"
 [ "$tables" = 6 ] || fail "expected the 6 application tables, found $tables"
-echo "ok   migrations applied twice, tables present"
+echo "ok   schema present"
 
 echo "== start (non-root, read-only filesystem, no capabilities)"
 docker run -d --name "$app" --network "$net" -p 127.0.0.1::3000 \

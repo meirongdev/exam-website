@@ -63,7 +63,7 @@ pnpm demo              # 默认 3000 端口；PORT=3100 pnpm demo 可改端口
    AUTH_SECRET=$(openssl rand -base64 48)   # 至少 32 个字符
    ```
 
-2. `pnpm dev`，打开 http://localhost:3000/admin/login。数据库是嵌入式 PGlite，存放在 `.data/pglite`，图片和音频在 `.data/assets`；表结构首次访问时自动迁移，不需要手动执行 `pnpm db:migrate`（那是生产环境 initContainer 用的）。
+2. `pnpm dev`，打开 http://localhost:3000/admin/login。数据库是嵌入式 PGlite，存放在 `.data/pglite`，图片和音频在 `.data/assets`；表结构首次访问时自动迁移，不需要手动执行 `pnpm db:migrate`（那是对生产 PostgreSQL 在部署前手动执行用的，见 `deploy/README.md`）。
 
 3. 导入试卷（先停掉 `pnpm dev`，PGlite 同一时间只允许一个进程使用）。PDF 放在 `materials/<slug>/source/` 下，细节见 [`materials/README.md`](../materials/README.md)。
 

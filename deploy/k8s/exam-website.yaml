@@ -12,6 +12,9 @@
 #  · Vault KV  secret/homelab/exam-website   键：auth_secret admin_password s3_access_key_id s3_secret_access_key
 #  · Vault 动态凭据 role `exam`（vault/terraform/database.tf）与 apps-pg 里的租户 `exam`
 #  · Garage 里的 bucket `exam-assets` 与对应的 key
+#  · 库里已有表结构和试卷数据：**部署不负责建表**（没有 initContainer，镜像里也没有迁移），
+#    部署前由运维用 `pnpm db:migrate` + `pnpm migrate-data` 初始化，步骤见 deploy/README.md。
+#    之后改了 schema，要先对库执行迁移、再升级镜像（readiness 只检查连通，查不出表结构过期）。
 ---
 apiVersion: v1
 kind: ServiceAccount
@@ -119,21 +122,6 @@ spec:
         seccompProfile:
           type: RuntimeDefault
       # 公网镜像包可见性、私有包需要 imagePullSecrets 的取舍见 .github/workflows/image.yml 头注。
-      initContainers:
-        # drizzle 迁移：幂等（已执行的跳过），带 advisory lock，所以每次启动都跑是安全的。
-        - name: migrate
-          image: ghcr.io/meirongdev/exam-website:sha-REPLACE_WITH_COMMIT_SHA@sha256:REPLACE_WITH_INDEX_DIGEST
-          command: ["node", "migrate.mjs"]
-          envFrom:
-            - secretRef:
-                name: exam-website-env
-          resources:
-            requests: { cpu: 10m, memory: 64Mi }
-            limits: { cpu: 500m, memory: 192Mi }
-          securityContext:
-            allowPrivilegeEscalation: false
-            readOnlyRootFilesystem: true
-            capabilities: { drop: ["ALL"] }
       containers:
         - name: exam-website
           # 按多架构 index digest 固定（CI 的 job summary 会打印整行）。Kyverno 的 disallow-latest-tag

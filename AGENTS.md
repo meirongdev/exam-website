@@ -130,7 +130,8 @@ pnpm apply-key --document materials/<slug>/test.json --key materials/<slug>/sour
 pnpm sync-keys [--write] [--publish] [slug…]   # 把 test.json 里来自答案键的答案写进已导入的试卷（不重导）；--publish 发布没有阻塞项的试卷；停掉 pnpm dev 后运行
 pnpm db:counts     # 各表行数；students/attempts/responses 非 0 说明库里有学生数据，不能提交快照（先停 pnpm dev）
 pnpm db:generate   # 修改 src/db/schema.ts 后生成迁移
-pnpm db:migrate    # 对 DATABASE_URL 执行迁移（生产 initContainer；镜像里是 esbuild 打包的 dist/migrate.mjs，带 advisory lock）
+pnpm db:migrate    # 对 DATABASE_URL 执行迁移（生产：部署前由运维从工作站执行，Pod 和镜像都不建表；带 advisory lock）
+pnpm migrate-data  # 把本地快照的试卷数据和素材迁到 DATABASE_URL + S3（一次性，带 --dry-run 和核对；见 deploy/README.md §5）
 pnpm s3:check      # 对 S3_ENDPOINT/S3_BUCKET 指向的存储做读写/分页/批量删除往返检查（只写 _s3check/ 前缀；--bulk 写 1001 个对象）；只能指向 homelab 集群里的 Garage，见下
 ```
 

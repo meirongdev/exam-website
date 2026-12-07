@@ -160,7 +160,7 @@ A2 Key（2020 版）结构，与样卷 Test 1 一致：
    ┌────────────────▼──────────────┐      ┌──────────────────────────┐
    │ Deployment: exam-website      │─────▶│ apps-pg（databases 命名空间）│
    │  1 副本（缓存是进程内的）         │      │  库 exam + Vault 动态凭据   │
-   │  initContainer: migrate.mjs   │      └──────────────────────────┘
+   │  不建表（库须先初始化）          │      └──────────────────────────┘
    │  只读根文件系统，非 root         │      ┌──────────────────────────┐
    └────────────────┬───────────────┘─────▶│ Garage（garage 命名空间）   │
                     │                      │  bucket exam-assets        │
@@ -176,7 +176,7 @@ A2 Key（2020 版）结构，与样卷 Test 1 一致：
 | 配置 | `Secret`（ExternalSecret 从 Vault 取）：`DATABASE_URL`、`AUTH_SECRET`、`ADMIN_PASSWORD`、`S3_ACCESS_KEY_ID`、`S3_SECRET_ACCESS_KEY`；明文密钥不进仓库，Secret 变更由 Reloader 触发滚动重启；非密钥配置（`S3_ENDPOINT`、`S3_BUCKET`、`S3_REGION`、`ASSET_CACHE_MB`）写在清单里 |
 | 存储 | Garage bucket `exam-assets`（S3 兼容，path-style，region `garage`），应用经 `AssetStore` 读写；不使用 PVC。bucket 和访问 key 由 homelab 侧创建 |
 | 路由 | `HTTPRoute`（放 homelab 的 `gateway` 目录，由 `gateway` Application 同步）：`exam.meirong.dev` → `exam-website:3000`；外网经现有 Cloudflare Tunnel 暴露。可选：Cloudflare Access 作为额外一层登录保护 |
-| 迁移 | `initContainer` 执行 `node migrate.mjs`（drizzle 迁移，记录在 `__drizzle_migrations` 表；用 Postgres advisory lock，多个实例同时启动也不会互相抢跑） |
+| 迁移 | **不在 Pod 里做**：没有 initContainer，镜像里也没有迁移程序。部署前由运维从工作站经 port-forward 执行 `pnpm db:migrate`（drizzle，记录在 `__drizzle_migrations` 表，带 advisory lock），试卷数据用一次性的 `pnpm migrate-data` 迁入（见 `deploy/README.md` §5）。改 schema 时先迁移库、再升级镜像；readiness 只查连通，查不出表结构过期 |
 | 健康检查 | `/api/health`（readiness，`select 1`，失败 503）与 `/api/health/live`（liveness，不查库，数据库短暂中断不会触发重启） |
 | 资源 | requests 50m / 192Mi，limits 1000m CPU / 640Mi；`ASSET_CACHE_MB=48` 要小于内存 limit 留出余量，上线后按实测回填 |
 | 会话 | 学生与管理员会话是 `AUTH_SECRET` 签名的 cookie，不依赖实例内存；但内容缓存是进程内的，所以按单副本设计，要扩副本得先评估缓存一致性（失效只在本进程生效） |

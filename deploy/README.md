@@ -10,7 +10,7 @@
 
 ```
 Cloudflare Tunnel → Cilium Gateway → exam-website (1 副本) ──▶ apps-pg   (动态凭据，48h 轮换，Reloader 重启)
-   exam.meirong.dev                   │  initContainer: node migrate.mjs ──▶ Garage（鉴权后由应用转发，学生拿不到直链）
+   exam.meirong.dev                   │  （不建表：库在部署前初始化，见 §5） ──▶ Garage（鉴权后由应用转发，学生拿不到直链）
                                       └─ 进程内缓存：试卷视图 / 资源字节 / 已发布集合
 ```
 
@@ -21,14 +21,18 @@ Cloudflare Tunnel → Cilium Gateway → exam-website (1 副本) ──▶ apps-
 
 | 项 | 状态 | 怎么验证的 |
 |---|---|---|
-| 单元测试（183 个）、类型检查、lint | ✅ | `pnpm test` / `pnpm typecheck` / `pnpm lint` |
+| 单元测试（200 个）、类型检查、lint | ✅ | `pnpm test` / `pnpm typecheck` / `pnpm lint` |
 | 端到端（11 个，真实浏览器） | ✅ | `pnpm test:e2e`，含学生作答全流程、发布/取消发布、资源缓存头与 304 |
 | 镜像构建（arm64，原生） | ✅ | `docker build .`；构建期守卫保证镜像里没有试卷数据和源码 |
-| 镜像冒烟（迁移两次、非 root + 只读根文件系统、探针、登录门禁、数据库中断后自动恢复） | ✅ arm64 | `scripts/smoke-image.sh <镜像>`，用的是一次性、无真实数据的 PostgreSQL 容器 |
-| S3 后端对真实 Garage v2.6.0（读写、404、分页、超过 1000 个对象的批量删除） | ✅ | 在本机一次性 Garage 上跑过（**早于"只用集群服务"的要求**，已清理）；集群里的 Garage 还没验证，见 §4 第 6 步 |
+| 镜像冒烟（对已建好表的库启动、非 root + 只读根文件系统、探针、登录门禁、数据库中断后自动恢复） | ✅ arm64 | `scripts/smoke-image.sh <镜像>`，用的是一次性、无真实数据的 PostgreSQL 容器 |
+| S3 后端对真实 Garage v2.6.0（读写、404、分页、超过 1000 个对象的批量删除） | ✅ | 在本机一次性 Garage 上跑过（**早于"只用集群服务"的要求**，已清理） |
+| 集群里的 Garage：728 个素材读写（含读回校验） | ✅ 2026-12-07 | `pnpm migrate-data` 经 port-forward 写入 bucket `exam-assets` 并逐个读回比对 sha256；`garage bucket info` 显示 728 个对象、102.9 MiB |
+| 集群里的 apps-pg：`exam` 库的表结构与数据 | ✅ 2026-12-07 | `pnpm db:migrate` + `pnpm migrate-data`：5 张内容表逐表行数与摘要和本地快照一致，学生表为空，已发布试卷 16 份 |
+| 迁移工具（`pnpm migrate-data`） | ✅ | 17 个单元测试；干跑、`--apply`、`--verify-only` 都在真实数据上跑过 |
 | 镜像构建（amd64） | ✅ 模拟构建 | OrbStack 里用 `--platform linux/amd64` 模拟构建通过（镜像架构 amd64，构建期守卫通过）；**冒烟只在 arm64 跑过**，原生 amd64 由 CI 构建 |
 | GitHub Actions（`ci.yml`、`image.yml`） | ⚠️ 只做了静态检查 | actionlint 通过；**还没有真正跑过**，首次 push 才会知道 arm64 runner、ghcr 权限是否可用 |
-| 集群内：Vault 动态凭据、ExternalSecret、HTTPRoute、Garage 凭据 | ❌ 未验证 | 需要先做 §4 的集群侧准备 |
+| 集群内：Vault 动态凭据、ExternalSecret、HTTPRoute、ArgoCD 同步 | ❌ 未验证 | 需要先做 §4 第 3、4 步剩下的部分，再部署 |
+| homelab 仓库侧：apps-pg initdb、`database.tf`、备份脚本里的 `exam` | ❌ 未做 | 活实例的租户已建，但**这三处还没改**；备份脚本没加就是静默不备份，见 §4 第 4 步 |
 
 ## 2. 缓存策略（多个学生做同一份卷子）
 
@@ -61,74 +65,82 @@ Cloudflare Tunnel → Cilium Gateway → exam-website (1 副本) ──▶ apps-
 | HTTPRoute | `gateway`（目录 `k8s/helm/manifests/gateway/`） | homelab 的约定：路由单独放这里 |
 
 - ArgoCD 的控制面在 **oracle-k3s** 上，看同步状态用：`kubectl --context oracle-k3s -n argocd get applications personal-services gateway`（期望 `Synced` + `Healthy`），或 `https://argocd.meirong.dev`。
-- **发新版本** = 改 homelab 仓库里清单的镜像 pin（`sha-<commit>@sha256:<digest>`，两处：initContainer 和主容器）→ push → 等同步。Image Updater 已退役，镜像出了新版不会自动上线。
-- **回滚** = `git revert` 那次提交并 push。数据库迁移只增不减，回滚镜像前先确认新版没有带不兼容的迁移。
+- **发新版本** = 改 homelab 仓库里清单的镜像 pin（`sha-<commit>@sha256:<digest>`，只有主容器一处）→ push → 等同步。Image Updater 已退役，镜像出了新版不会自动上线。
+- **回滚** = `git revert` 那次提交并 push。数据库迁移只增不减，回滚镜像前先确认新版没有带不兼容的迁移（表结构不会随镜像回滚，见 §5）。
 - **为什么不是一个指向本仓库的 Application**：`AppProject.sourceRepos` 是白名单且不受 GitOps 管，指向应用仓库每次都要带外手工 apply；本仓库还是私有的。所以本仓库的 `deploy/k8s/` 只是参照，真相源在 homelab 仓库。
 - **顺序陷阱**：ArgoCD 同步前 Vault 里必须已有 `secret/homelab/exam-website`（ExternalSecret 取不到值就一直 NotReady，Pod 卡在 `CreateContainerConfigError`，Application 常驻 Degraded）。所以下面先做集群准备（第 2–4 步），最后才提交清单。`personal-services` 和 `gateway` 是两个 Application，路由可能先于 Service 落地，首次部署后要检查 `ResolvedRefs`（第 6 步）。
 
 ## 4. 部署步骤
 
-下面标 **[集群]** 的会改共享状态，由你执行或明确让我执行。`homelab/` 指 `~/projects/homelab`。
+标 **[集群]** 的会改共享状态。`homelab/` 指 `~/projects/homelab`。**顺序：先初始化数据库和其他资源（第 2–5 步），最后才部署（第 6 步）。** 应用的 Pod 不建表、不导数据：清单里没有 initContainer，镜像里也没有迁移程序。
 
-1. **镜像**：合入后 `image` workflow 构建并推到 `ghcr.io/meirongdev/exam-website`。首次推送后到 Package settings 把包设为 Public（和其他 meirongdev 镜像一致；镜像里只有代码，没有试卷数据），或者给集群配 `imagePullSecret`。job summary 会打印要钉的整行 `…:sha-<commit>@sha256:<index digest>`。
-2. **[集群] Garage bucket 与 key**（先确认 layout 已就绪：`garage status`、`garage layout show`；homelab 里引用的 `docs/runbooks/garage-s3.md` 目前还不存在）：
+1. **镜像**：合入 `main` 后 `image` workflow 构建并推到 `ghcr.io/meirongdev/exam-website`。首次推送后到 Package settings 把包设为 Public（和其他 meirongdev 镜像一致；镜像里只有代码，没有试卷数据），或者给集群配 `imagePullSecret`。job summary 会打印要钉的整行 `…:sha-<commit>@sha256:<index digest>`。
+2. **[集群] Garage bucket 与 key**：✅ 已存在（bucket `exam-assets`，key `exam-website`，按 `homelab/docs/runbooks/garage-s3.md` 第 3 步建的，只有这个桶的读写权限）。第 3 步要用它的 secret，取回方式（只进环境变量，不进 argv，不打印）：
    ```bash
-   G="kubectl --context k3s-homelab -n garage exec deploy/garage -- /garage"
-   $G bucket create exam-assets
-   $G key create exam-app          # 输出里有 Key ID 和 Secret key，只显示这一次
-   $G bucket allow --read --write --owner exam-assets --key exam-app
+   INFO=$(kubectl --context k3s-homelab -n garage exec deploy/garage -- /garage key info exam-website --show-secret 2>/dev/null)
+   export S3_ACCESS_KEY_ID=$(printf '%s\n' "$INFO" | awk -F': *' '/^Key ID/{print $2}')
+   export S3_SECRET_ACCESS_KEY=$(printf '%s\n' "$INFO" | awk -F': *' '/^Secret key/{print $2}'); unset INFO
    ```
 3. **[集群] Vault**：口令走 stdin/heredoc，不进命令行参数（Tetragon 会把 argv 送进 Loki）。
    ```bash
    export VAULT_ADDR=https://vault.meirong.dev     # 先 `just vault login`
    vault kv put secret/homelab/exam-website - <<EOF
-   {"auth_secret":"$(openssl rand -base64 48)","admin_password":"<管理员密码>","s3_access_key_id":"<上一步的 Key ID>","s3_secret_access_key":"<上一步的 Secret key>"}
+   {"auth_secret":"$(openssl rand -base64 48)","admin_password":"<管理员密码>","s3_access_key_id":"$S3_ACCESS_KEY_ID","s3_secret_access_key":"$S3_SECRET_ACCESS_KEY"}
    EOF
    ```
-4. **[集群] 数据库租户 `exam`**：按 `homelab/docs/decisions/shared-postgres-platform.md`「加租户」四步和 `vault-dynamic-db-credentials.md` 做：
-   - `k8s/helm/manifests/databases/apps-pg.yaml` 的 initdb 里加 `create_tenant exam`（属主组 `exam`，NOLOGIN）+ 在活实例上手工建同样的角色/库 + `REVOKE CONNECT ON DATABASE exam FROM PUBLIC` + `GRANT exam TO vault WITH ADMIN TRUE, INHERIT FALSE, SET FALSE`；
-   - `vault/terraform/database.tf`：`homelab_pg_roles` 加 `"exam" = "exam"`，`homelab_db_consumers` 加 `"exam" = { namespace = "personal-services", db_role = "exam" }`，然后 `just vault plan` → `just vault apply`；
-   - `backup/overlays/homelab/backup-script.yaml` 加 `pg_dump exam` 一段，并给 `backup_reader` 授 `CONNECT`。**漏了这步是静默不备份**，CI 查不出来。
-5. **清单（提交给 ArgoCD）**：把 `deploy/k8s/exam-website.yaml` 复制为 `homelab/k8s/helm/manifests/personal-services/exam-website.yaml`，`deploy/k8s/route-exam-website.yaml` 复制为 `homelab/k8s/helm/manifests/gateway/route-exam-website.yaml`；把两处镜像占位符换成第 1 步的 pin（域名已定为 `exam.meirong.dev`，不用改）。kubeconform 会跳过 CRD，所以提交前建议再做一次服务端 dry-run（不会创建任何东西）：`kubectl --context k3s-homelab apply --server-side --dry-run=server -f <文件>`。然后 `just check`，通过后提交（homelab 的约定：Conventional Commits，不加 `Co-Authored-By`，没被要求不 push）。push 之后 ArgoCD 在 3 分钟内同步。
-6. **验收**（全部显式写 `--context`；以下只读，不改集群）：
+4. **[集群] 数据库租户 `exam`**（`homelab/docs/decisions/shared-postgres-platform.md`「加租户」与 `vault-dynamic-db-credentials.md`）：
+   - **活实例：✅ 2026-12-07 已建**（`kubectl --context k3s-homelab -n databases exec -i deploy/apps-pg -- psql -U postgres`，SQL 走 stdin）：
+     ```sql
+     CREATE ROLE exam NOLOGIN;                       -- 属主组：动态用户登录即 SET ROLE exam
+     CREATE DATABASE exam OWNER exam;
+     REVOKE CONNECT ON DATABASE exam FROM PUBLIC;
+     GRANT exam TO vault WITH ADMIN TRUE, INHERIT FALSE, SET FALSE;
+     ```
+   - **还没做（homelab 仓库侧，不做的话重建实例和夜备都会漏掉它）**：
+     - `k8s/helm/manifests/databases/apps-pg.yaml` 的 initdb：把上面四条加进去（照 `create_tenant` 的写法用 `IF NOT EXISTS`），并把 `exam` 加进 `GRANT … TO vault` 的角色列表；
+     - `vault/terraform/database.tf`：`homelab_pg_roles` 加 `"exam" = "exam"`，`homelab_db_consumers` 加 `"exam" = { namespace = "personal-services", db_role = "exam" }`，然后 `just vault plan` → `just vault apply`；
+     - `backup/overlays/homelab/backup-script.yaml` 加 `pg_dump exam` 一段，**并在活实例上执行 `GRANT CONNECT ON DATABASE exam TO backup_reader;`**。漏了这步是静默不备份，CI 查不出来。
+5. **[集群] 初始化表结构和数据**：见 §5。**✅ 2026-12-07 已完成并核对**。以后改了 schema，也要先做这一步（`pnpm db:migrate`）再升级镜像。
+6. **清单（提交给 ArgoCD）**：把 `deploy/k8s/exam-website.yaml` 复制为 `homelab/k8s/helm/manifests/personal-services/exam-website.yaml`，`deploy/k8s/route-exam-website.yaml` 复制为 `homelab/k8s/helm/manifests/gateway/route-exam-website.yaml`；把镜像占位符换成第 1 步的 pin（域名已定为 `exam.meirong.dev`，不用改）。kubeconform 会跳过 CRD，所以提交前建议再做一次服务端 dry-run（不会创建任何东西）：`kubectl --context k3s-homelab apply --server-side --dry-run=server -f <文件>`。然后 `just check`，通过后提交（homelab 的约定：Conventional Commits，不加 `Co-Authored-By`，没被要求不 push）。push 之后 ArgoCD 在 3 分钟内同步。
+7. **验收**（全部显式写 `--context`；以下只读，不改集群）：
    ```bash
    kubectl --context oracle-k3s -n argocd get applications personal-services gateway    # Synced + Healthy
    C="kubectl --context k3s-homelab -n personal-services"
    $C rollout status deploy/exam-website
    $C get httproute exam-website -o jsonpath='{.status.parents[0].conditions}'          # Accepted 与 ResolvedRefs 都要 True（路由先于 Service 落地时 ResolvedRefs 会是 False，按 add-service runbook 碰一下路由）
    curl -sS -o /dev/null -w '%{http_code}\n' https://exam.meirong.dev/api/health         # 200
-   # S3 读写检查（只写 _s3check/ 下的临时对象并清掉）：
-   kubectl --context k3s-homelab -n garage port-forward svc/garage 3900:3900 &
-   S3_ENDPOINT=http://127.0.0.1:3900 S3_BUCKET=exam-assets S3_ACCESS_KEY_ID=… S3_SECRET_ACCESS_KEY=… pnpm s3:check
    ```
-7. homepage 卡片与 Uptime Kuma 监控各加一条（`homelab/docs/runbooks/add-service.md` 步骤 5、6）。
+   再用管理员账号登录后台，确认能看到 18 套试卷、16 份已发布，打开一份已发布的卷子，图片正常（图片来自 Garage）。
+8. homepage 卡片与 Uptime Kuma 监控各加一条（`homelab/docs/runbooks/add-service.md` 步骤 5、6）。
 
-## 5. 数据迁移（你另外做，这里只记约束）
+## 5. 数据库初始化与数据迁移（部署之前做，不属于部署）
 
-- **只能写 homelab 的 Garage 和 `apps-pg`**，不要用本机 `aws`。
-- **素材**：S3 key 就是 `.data/assets` 下的相对路径（`tests/<slug>/pages/p1.png`、`tests/<slug>/crops/…`），原样上传即可，库里的路径不用改。当前是 728 个文件，上传后数对象数。原始 PDF/音频建议放 `originals/<slug>/…`：学生路由只放行 `tests/<slug>/(crops|audio)/…`，`originals/` 永远不会被学生读到。
-- **数据库**：先让 `migrate` initContainer 建好表结构（部署一次即可），再只灌数据：外键顺序 `tests → assets/papers → parts → items`；灌完把各表的 serial 序列 `setval` 到 `max(id)`，否则下一次插入会撞主键。库里现在没有学生和作答记录（迁移前先 `pnpm db:counts` 确认 `students/attempts/responses` 都是 0）。临时凭据登录即 `SET ROLE exam`，灌进去的数据属主就是 `exam`。
-- **核对**：各表行数和本地一致；`pnpm s3:check` 通过；管理员后台能看到全部试卷，随便打开一份已发布的卷子，图片正常。
+Pod 不建表也不导数据，所以第一次部署之前、以及以后**每次改了 schema 要升级镜像之前**，都要先对库做这一步。两个命令都从工作站运行，经 `kubectl port-forward` 连集群里的 apps-pg 和 Garage（**不要用本机的 `aws`，也不要在本机起 S3**）：
 
-## 6. 迁移完成后的仓库清理
-
-**现在不要删。** 仓库里提交的 `.data/` 和 `materials/` 在迁移核对完成之前是唯一的完整副本。等你说"部署、S3、数据迁移都完成了"之后，我先逐项核对下面的放行条件，再列出将要删除的文件让你确认，然后才动手。
-
-放行条件（全部满足）：
-
-1. 线上能用：`https://exam.meirong.dev/api/health` 返回 200，学生能登录，打开已发布的卷子图片正常（图片来自 Garage）。
-2. 素材一致：Garage 里 `tests/` 下的对象数与本地 `.data/assets` 文件数相同（728），`pnpm s3:check` 通过。
-3. 数据库一致：线上 `tests/papers/parts/items/assets` 各表行数与本地快照一致。
-4. 原始 PDF/音频（它们**不在 git 里**，只在本机和微盘）已上传到 Garage。
-5. Garage 卷已纳入 restic 夜备，且至少成功跑过一次；`apps-pg` 的 `exam` 库在备份脚本里。
-
-候选删除清单（届时逐项确认，不是现在的决定）：
-
-| 内容 | 说明 |
+| 命令 | 做什么 |
 |---|---|
-| `.data/pglite/`、`.data/assets/` | 约 160MB 的数据库快照和页面图，已在线上 |
-| `materials/*/{test,key,manifest}.json` | 结构化题目和答案键的本地副本。库才是真相源，留着只会过期。注意：删了就没有 `pnpm ingest --document` / `sync-keys` 的离线重导入路径，需要你决定是否保留 |
-| `.gitignore` 里"有意入库"的放行规则、pre-commit 里 `COMMIT_DATA` 与 `.data` 的守卫、`scripts/db-counts.ts` | 数据不再入库后就没有用了 |
-| `docs/local-dev.md` 的"clone 后直接跑"、`README.md` 与 `AGENTS.md` 里"数据随仓库提交"的段落、`materials/README.md` | 要同步改成"用 `pnpm demo` 的合成数据本地开发" |
+| `pnpm db:migrate` | 建表 / 升级表结构（drizzle，已执行的跳过；带 advisory lock，两个人同时跑不会互相抢） |
+| `pnpm migrate-data` | **一次性**把本地快照里的试卷内容和素材迁进去：数据库 5 张内容表（`tests/papers/parts/items/assets`，id 原样保留，序列推到 `max(id)`，一个事务）和 `.data/assets` 下的全部文件（S3 key 就是相对路径，原样上传） |
 
-**删文件不会把它们从 git 历史里删掉**：已提交的版权素材仍在历史和 GitHub 上。要真正清除需要 `git filter-repo` 加 force-push，并让所有克隆重新拉取，这是对外可见且不可逆的操作，必须单独征得同意，不会顺带做。
+```bash
+kubectl --context k3s-homelab -n databases port-forward svc/apps-pg 15432:5432 &
+kubectl --context k3s-homelab -n garage port-forward svc/garage 13900:3900 &
+export DATABASE_URL=...                 # 一个能 SET ROLE exam 的登录（见下），口令只放环境变量
+export S3_ENDPOINT=http://127.0.0.1:13900 S3_BUCKET=exam-assets S3_REGION=garage   # 凭据见 §4 第 2 步
+pnpm db:migrate
+pnpm migrate-data                       # 干跑：只读，列出源、目标和将要做的事
+pnpm migrate-data --apply               # 先传素材并读回校验，再复制数据库并逐表校验
+pnpm migrate-data --verify-only         # 之后随时复核，不写任何东西
+```
+
+- **拒绝做的事**：源库里有学生数据（`students/attempts/responses` 非空）就拒绝；目标库已有内容或表结构不是最新就拒绝（`--verify-only` 除外）；`DATABASE_URL` / `S3_ENDPOINT` 的主机不是回环地址或集群内域名（`*.svc`）就拒绝，防止把版权素材写到别处；没设 `S3_BUCKET` 不会退回写本地磁盘。
+- **顺序**：先素材后数据库，这样不会出现“卷子已发布但图片还没到”。素材重传是安全的（同样的字节覆盖）；数据库是单个事务，失败不留半截。
+- **校验**：素材逐个读回比 sha256；数据库逐表比行数和全部行的摘要（任何一个值不同都会暴露）。`--only assets|db` 可以只做一边。源快照是复制到临时目录后再打开的，不会改动原目录。
+- **登录哪个库用户**：正式做法是 Vault 动态凭据（`database/creds/exam`，登录即 `SET ROLE exam`，建出来的表归 `exam`），要先完成 §4 第 4 步的 `database.tf`。2026-12-07 那次是 Terraform 还没就绪，临时建了一个 `exam_migrate` 登录角色（成员于 `exam`，`ALTER ROLE … SET role = exam`，口令只走 stdin），迁完已 `DROP ROLE`。
+- **以后改了 schema**：先对库跑 `pnpm db:migrate`（新增列、新增表这类向后兼容的改动，旧镜像在迁移后仍能跑），再升级镜像。⚠️ readiness 只检查连通（`select 1`），查不出表结构过期，所以顺序要靠这条约定。
+
+**2026-12-07 的执行记录**：干跑 → `--apply` → 另一次 `--verify-only`，均通过。素材 728 个文件（102.9 MB）全部读回一致，Garage 里恰好 728 个对象；数据库 `tests 18 / papers 36 / parts 216 / items 1026 / assets 296` 逐表摘要一致，`students`、`attempts` 为 0，已发布试卷 16 份。
+
+## 6. 仓库清理
+
+（见下一次提交更新：清理的范围、历史改写和公开的记录。）

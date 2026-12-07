@@ -1,6 +1,7 @@
 # syntax=docker/dockerfile:1
 
-# exam-website: Next.js (standalone output) + the migration bundle for the initContainer.
+# exam-website: Next.js (standalone output). The image holds the server only: the database is
+# initialised before the deploy (pnpm db:migrate from a checkout), not by the pod.
 #
 # Built natively per architecture (linux/amd64 on an amd64 runner, linux/arm64 on an arm64
 # runner) and stitched into one multi-arch image by .github/workflows/image.yml. Nothing is
@@ -31,12 +32,6 @@ RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store \
 FROM deps AS build
 COPY . .
 RUN pnpm build
-# One self-contained file for `node migrate.mjs`: the runtime image has neither tsx nor the
-# dev dependencies. pg-native is an optional pg add-on that is not installed.
-RUN pnpm exec esbuild scripts/migrate.ts \
-      --bundle --platform=node --format=esm --target=node22 --external:pg-native \
-      --banner:js="import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);" \
-      --outfile=dist/migrate.mjs
 # Guard: nothing copyrighted or secret may be in what we ship.
 RUN set -eu; \
     bad="$(find .next/standalone \( -name '.data' -o -name 'materials' -o -name '.env' -o -name '.env.*' -o -name '*.pdf' -o -name '*.mp3' -o -name '*.m4a' -o -name 'pglite' \) -not -path '*/node_modules/*' | head -5)"; \
@@ -52,8 +47,6 @@ ENV NODE_ENV=production \
 WORKDIR /app
 COPY --from=build --chown=node:node /app/.next/standalone ./
 COPY --from=build --chown=node:node /app/.next/static ./.next/static
-COPY --from=build --chown=node:node /app/dist/migrate.mjs ./migrate.mjs
-COPY --from=build --chown=node:node /app/drizzle ./drizzle
 # Next writes its cache here at runtime; the Deployment mounts an emptyDir on it so the root
 # filesystem can stay read-only.
 RUN mkdir -p .next/cache && chown node:node .next/cache
