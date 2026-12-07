@@ -36,6 +36,7 @@
 - 账号：管理员单账号（`ADMIN_PASSWORD`）；学生账号由管理员在 `/admin/students` 创建；会话为 `AUTH_SECRET` 签名的 cookie（`src/auth/`）
 - 作答逻辑：`src/attempts/`（开始、自动保存、练习检查、交卷、错题重做），服务端判分；发给学生的题目只能经过 `src/attempts/view.ts`（去掉答案）
 - 管理员查看学生成绩：`src/attempts/admin-results.ts`（只读，含学生答案和答案键，只能在 `requireAdmin()` 之后调用，直接读库、不进共享缓存；读请求不写库，超时未交卷的考试只显示状态、不代为判分），方案见 `docs/admin-results-plan.md`
+- 写作题批改：`src/attempts/grade-writing.ts` 是写作分的唯一写入口（只被管理员 action 引用，必须在 `requireAdmin()` 之后）。写作题的状态始终是 `manual`，用 `responses.gradedAt` 区分待批改 / 已批改；这份作答的写作全部批改完才并入总分（`summarize`），`attempts.score / maxScore` 与成绩页必须同口径；没作答的写作交卷时自动记 0。方案见 `docs/writing-grading-plan.md`（第二期的 AI 预批只是规划：经 homelab 的 LiteLLM，不得把学生作文发给云端模型）
 - 部署：homelab k3s（命名空间 `personal-services`，域名 `exam.meirong.dev`），复用集群已有基础设施（`apps-pg` + Vault 动态凭据、Garage S3、Cloudflare Tunnel + Cilium Gateway、ArgoCD）。**只通过 ArgoCD（homelab 仓库的 GitOps）部署**，不要 `kubectl apply/edit/set image`（selfHeal 会改回去）；本仓库的 `deploy/k8s/` 只是要复制进 homelab 仓库的参考清单，步骤与验证状态见 `deploy/README.md`，架构见 `docs/system-design.md` §6.1
 - 镜像由 GitHub Actions（`.github/workflows/image.yml`）原生构建 amd64 + arm64，按 digest 推送 ghcr.io 后合并成多架构 manifest；清单里的镜像必须用 `sha-<commit>@sha256:<digest>`（集群拒绝 `:latest`）
 - 镜像必须构建 `linux/amd64` + `linux/arm64` 多架构版本（集群节点混合架构）；新增原生依赖时确认两种架构都可用

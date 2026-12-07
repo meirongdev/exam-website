@@ -231,7 +231,8 @@ Attempt(id, studentId, paperId, mode, itemIds JSONB, retryOf?, startedAt, deadli
         submittedAt?, score?, maxScore?)                         -- M2 已实现
         -- 每个学生每份试卷最多一个未交卷的考试（部分唯一索引）
 Response(attemptId, itemId, value, flagged, checked, status?, score?,
-         maxScore?, correctAnswer?, explanation?, updatedAt)   -- M2 已实现；后三项为判分时的快照；写作批改字段在 M3 增加
+         maxScore?, correctAnswer?, explanation?, feedback?, gradedAt?, updatedAt)
+         -- M2 已实现；correctAnswer/explanation 为判分时的快照；feedback/gradedAt 是写作批改（writing-grading-plan.md）
 ```
 
 `answerKey` 示例：
@@ -249,7 +250,7 @@ Response(attemptId, itemId, value, flagged, checked, status?, score?,
 - 客观题每题 1 分（与 KET 一致）。
 - 文本题规范化：去首尾空格、合并多余空格、统一全角/半角、忽略大小写、去句末标点；时间/日期/数字按 `kind` 做格式归一（`7.15` ≡ `7:15`；`3` ≡ `three` 可配置）。
 - **拼写必须正确**（KET 官方要求），不做模糊匹配；允许的变体全部显式写进 `accepted`。
-- 写作题不计入自动分，成绩页显示“待批改”；老师批改后更新总分。
+- 写作题不自动判分，由管理员打 0–满分的整数分并写评语（满分取题目分值，为 0 时默认 5）；这份作答的写作全部批改完才并入总分和百分比，此前成绩页显示“写作待批改”，总分只含客观题。细节见 [`writing-grading-plan.md`](writing-grading-plan.md)。
 - 成绩显示：原始分 / 满分、百分比、各 Part 得分。Cambridge English Scale 换算表作为后续可选配置（各套换算不同，不硬编码）。
 - 判分函数纯函数化，放在 `src/grading/`，每种题型 + 每条规范化规则都有单元测试。
 
@@ -276,6 +277,7 @@ Response(attemptId, itemId, value, flagged, checked, status?, score?,
 |---|---|---|
 | M1 ✅ | schema + 判分模块；导入管线跑通 Test 1；管理员审核编辑器（含确认建议答案） | Test 1 R&W 全部题目与答案经确认入库（代码已完成；答案待管理员逐题确认） |
 | M2 ✅ | 学生端练习模式 + 考试模式（计时、导航、标记、交卷检查）、成绩页、错题重做；最小学生账号（管理员创建，无自助注册）（方案见 [`m2-plan.md`](m2-plan.md)） | 学生可完整做 Test 1 R&W 并正确出分（需先在后台确认答案并发布） |
+| M2+ | 写作题批改（第一期）：管理员给写作打分、写评语，总分随之更新；字数检查、范文、AI 预批（经 LiteLLM）只做了规划（方案见 [`writing-grading-plan.md`](writing-grading-plan.md)） | 管理员能批改每份作答的写作，学生在成绩页看到得分和评语 |
 | M2+ | 管理员查看学生成绩：按试卷看每个学生的得分、点进看逐题结果（方案见 [`admin-results-plan.md`](admin-results-plan.md)） | 管理员选一份试卷即可看到每个学生（含没做的）的成绩并查看逐题作答 |
 | M3 | 写作作答收集与批改；口语材料只读页 | 管理员可批改 Part 6/7 |
 | M4 | 成绩历史/趋势、班级与布置作业（如需要）；k3s 部署上线 | 学生通过域名登录使用 |

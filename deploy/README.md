@@ -137,6 +137,7 @@ pnpm migrate-data --verify-only         # 之后随时复核，不写任何东�
 - **顺序**：先素材后数据库，这样不会出现“卷子已发布但图片还没到”。素材重传是安全的（同样的字节覆盖）；数据库是单个事务，失败不留半截。
 - **校验**：素材逐个读回比 sha256；数据库逐表比行数和全部行的摘要（任何一个值不同都会暴露）。`--only assets|db` 可以只做一边。源快照是复制到临时目录后再打开的，不会改动原目录。
 - **登录哪个库用户**：正式做法是 Vault 动态凭据（`database/creds/exam`，登录即 `SET ROLE exam`，建出来的表归 `exam`），要先完成 §4 第 4 步的 `database.tf`。2026-12-07 那次是 Terraform 还没就绪，临时建了一个 `exam_migrate` 登录角色（成员于 `exam`，`ALTER ROLE … SET role = exam`，口令只走 stdin），迁完已 `DROP ROLE`。
+- **尚未对线上执行的迁移**：`0004_writing_grading`（`responses` 加 `feedback`、`graded_at` 两列，都可空）。线上现在跑的是写作批改之前的镜像；换成包含批改功能的镜像之前必须先执行，否则新版读写这两列会报错。
 - **以后改了 schema**：先对库跑 `pnpm db:migrate`（新增列、新增表这类向后兼容的改动，旧镜像在迁移后仍能跑），再升级镜像。⚠️ readiness 只检查连通（`select 1`），查不出表结构过期，所以顺序要靠这条约定。
 
 **2026-12-07 的执行记录**：干跑 → `--apply` → 另一次 `--verify-only`，均通过。素材 728 个文件（102.9 MB）全部读回一致，Garage 里恰好 728 个对象；数据库 `tests 18 / papers 36 / parts 216 / items 1026 / assets 296` 逐表摘要一致，`students`、`attempts` 为 0，已发布试卷 16 份。
