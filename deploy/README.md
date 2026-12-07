@@ -74,7 +74,7 @@ Cloudflare Tunnel → Cilium Gateway → exam-website (1 副本) ──▶ apps-
 
 标 **[集群]** 的会改共享状态。`homelab/` 指 `~/projects/homelab`。**顺序：先初始化数据库和其他资源（第 2–5 步），最后才部署（第 6 步）。** 应用的 Pod 不建表、不导数据：清单里没有 initContainer，镜像里也没有迁移程序。
 
-1. **镜像**：合入 `main` 后 `image` workflow 构建并推到 `ghcr.io/meirongdev/exam-website`（包的权限问题见 §6「ghcr 包」）。首次推送后到 Package settings 把包设为 Public（和其他 meirongdev 镜像一致；镜像里只有代码，没有试卷数据），或者给集群配 `imagePullSecret`。job summary 会打印要钉的整行 `…:sha-<commit>@sha256:<index digest>`。
+1. **镜像**：合入 `main` 后 `image` workflow 构建并推到 `ghcr.io/meirongdev/exam-website`（也可以在 Actions 里手动触发 `image`）。包挂在本仓库名下并继承仓库的可见性，仓库是 public，所以包是 public，集群不需要 `imagePullSecret`（已验证：匿名按 digest 拉取 index 返回 200，包含 linux/amd64 与 linux/arm64）。job summary 会打印要钉的整行 `…:sha-<commit>@sha256:<index digest>`；也可以用 `gh api user/packages/container/exam-website/versions` 查带 `sha-<commit>` 标签的那个版本的 digest。
 2. **[集群] Garage bucket 与 key**：✅ 已存在（bucket `exam-assets`，key `exam-website`，按 `homelab/docs/runbooks/garage-s3.md` 第 3 步建的，只有这个桶的读写权限）。第 3 步要用它的 secret，取回方式（只进环境变量，不进 argv，不打印）：
    ```bash
    INFO=$(kubectl --context k3s-homelab -n garage exec deploy/garage -- /garage key info exam-website --show-secret 2>/dev/null)
@@ -150,5 +150,5 @@ pnpm migrate-data --verify-only         # 之后随时复核，不写任何东�
 - **为什么是新仓库，而不是 force-push 原仓库**：force-push 之后 GitHub 仍会按 SHA 提供被覆盖的旧提交，仓库 Activity 还会记录前后的 SHA；仓库一旦 public，这些 SHA 就公开可见，旧提交里的试卷可以被直接下载。所以把改写后的历史推到一个**新建**的仓库（它从没有过旧对象），原仓库改名为私有存档 `exam-website-archive`（含改写前的完整历史）。**不要从存档仓库 fetch / merge / cherry-pick 任何东西到这个仓库**，否则会把素材带回来。
 - **公开前后的检查**：新仓库先以 private 创建并推送，从远端重新克隆后再做一遍路径、文本和密钥扫描，检查 Activity 里没有旧 SHA，通过后才改成 public。
 - **改写前的完整历史**除了存档仓库，还有维护者本机的备份包（含版权素材，只在本机）。线上数据稳定、也有了 `exam` 库的夜备之后，这些副本是否保留由维护者决定。
-- **ghcr 包**：包 `ghcr.io/meirongdev/exam-website` 第一次是由旧仓库的 workflow 推的，挂在旧仓库名下。新仓库的 workflow 要推同名包，需要在包设置（Package settings → Manage Actions access）里加上 `meirongdev/exam-website`，或者先删掉这个旧包（里面只有代码，没有数据）再重新构建。
+- **ghcr 包**：包 `ghcr.io/meirongdev/exam-website` 最早是旧仓库的 workflow 推的，挂在旧仓库名下，新仓库推同名包会被拒绝（`denied: permission_denied: read_package`）。处理：删掉旧包（里面只有代码）后在新仓库重新构建，新包挂在新仓库名下，继承 public。
 - **提交作者**：历史里保留原作者的姓名和邮箱（包括一个 gmail 地址），改写没有动它们。
