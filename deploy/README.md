@@ -74,7 +74,7 @@ Cloudflare Tunnel → Cilium Gateway → exam-website (1 副本) ──▶ apps-
 
 标 **[集群]** 的会改共享状态。`homelab/` 指 `~/projects/homelab`。**顺序：先初始化数据库和其他资源（第 2–5 步），最后才部署（第 6 步）。** 应用的 Pod 不建表、不导数据：清单里没有 initContainer，镜像里也没有迁移程序。
 
-1. **镜像**：合入 `main` 后 `image` workflow 构建并推到 `ghcr.io/meirongdev/exam-website`。首次推送后到 Package settings 把包设为 Public（和其他 meirongdev 镜像一致；镜像里只有代码，没有试卷数据），或者给集群配 `imagePullSecret`。job summary 会打印要钉的整行 `…:sha-<commit>@sha256:<index digest>`。
+1. **镜像**：合入 `main` 后 `image` workflow 构建并推到 `ghcr.io/meirongdev/exam-website`（包的权限问题见 §6「ghcr 包」）。首次推送后到 Package settings 把包设为 Public（和其他 meirongdev 镜像一致；镜像里只有代码，没有试卷数据），或者给集群配 `imagePullSecret`。job summary 会打印要钉的整行 `…:sha-<commit>@sha256:<index digest>`。
 2. **[集群] Garage bucket 与 key**：✅ 已存在（bucket `exam-assets`，key `exam-website`，按 `homelab/docs/runbooks/garage-s3.md` 第 3 步建的，只有这个桶的读写权限）。第 3 步要用它的 secret，取回方式（只进环境变量，不进 argv，不打印）：
    ```bash
    INFO=$(kubectl --context k3s-homelab -n garage exec deploy/garage -- /garage key info exam-website --show-secret 2>/dev/null)
@@ -146,8 +146,9 @@ pnpm migrate-data --verify-only         # 之后随时复核，不写任何东�
 素材和数据在 homelab 里核对一致之后（§5），仓库里不再保留任何试卷数据：
 
 - **不再跟踪**：数据库快照 `.data/pglite`、页面图和裁图 `.data/assets`、`materials/*/{test,key,manifest}.json` 从索引中移除；本地副本留在磁盘上，由 `.gitignore` 忽略。pre-commit 把 `.data/` 和 `materials/`（除 README.md）一律拦截，不再有 `COMMIT_DATA` 例外；`db-counts` 只服务于快照提交，已删除。本地开发和演示改用合成数据（`pnpm demo`）。
-- **改写历史**：用 `git filter-repo --invert-paths --path .data --path-glob 'materials/*/*.json'` 把这些路径从全部提交里去掉，再 force-push。验证（改写后、推送前）：任何提交里都没有 `.data/`、`materials/*.json`、PDF、音频；从原试卷 json 里抽出的 400 条较长文本在全部提交里命中 0 个文件（对旧历史做过对照，能命中 19 个文件，所以扫描本身有效）；最大的 blob 是 `pnpm-lock.yaml`；gitleaks 扫描全部历史无发现；仓库体积 103 MiB → 0.8 MiB。
-- **公开前后的检查**：推送后从远端重新克隆，再做一遍上面的路径、文本和密钥扫描，通过才把仓库改成 public。
-- **改写前的完整历史**备份在维护者本机（含版权素材，只在本机，不上传、不入库）。线上数据稳定、也有了 `exam` 库的夜备之后即可删除。
-- **残留风险**：GitHub 上被改写覆盖的旧提交，在仓库变为 public 之后仍可能凭 SHA 访问，直到 GitHub 清理缓存。要彻底消除，需要向 GitHub Support 申请清理（说明是 force-push 后需要清除的敏感数据）。
+- **改写历史**：用 `git filter-repo --invert-paths --path .data --path-glob 'materials/*/*.json'` 在本地把这些路径从全部提交里去掉。验证（推送前）：任何提交里都没有 `.data/`、`materials/*.json`、PDF、音频；从原试卷 json 里抽出的 400 条较长文本在全部提交里命中 0 个文件（对旧历史做过对照，能命中 19 个文件，所以扫描本身有效）；最大的 blob 是 `pnpm-lock.yaml`；gitleaks 扫描全部历史无发现；仓库体积 103 MiB → 0.8 MiB。
+- **为什么是新仓库，而不是 force-push 原仓库**：force-push 之后 GitHub 仍会按 SHA 提供被覆盖的旧提交，仓库 Activity 还会记录前后的 SHA；仓库一旦 public，这些 SHA 就公开可见，旧提交里的试卷可以被直接下载。所以把改写后的历史推到一个**新建**的仓库（它从没有过旧对象），原仓库改名为私有存档 `exam-website-archive`（含改写前的完整历史）。**不要从存档仓库 fetch / merge / cherry-pick 任何东西到这个仓库**，否则会把素材带回来。
+- **公开前后的检查**：新仓库先以 private 创建并推送，从远端重新克隆后再做一遍路径、文本和密钥扫描，检查 Activity 里没有旧 SHA，通过后才改成 public。
+- **改写前的完整历史**除了存档仓库，还有维护者本机的备份包（含版权素材，只在本机）。线上数据稳定、也有了 `exam` 库的夜备之后，这些副本是否保留由维护者决定。
+- **ghcr 包**：包 `ghcr.io/meirongdev/exam-website` 第一次是由旧仓库的 workflow 推的，挂在旧仓库名下。新仓库的 workflow 要推同名包，需要在包设置（Package settings → Manage Actions access）里加上 `meirongdev/exam-website`，或者先删掉这个旧包（里面只有代码，没有数据）再重新构建。
 - **提交作者**：历史里保留原作者的姓名和邮箱（包括一个 gmail 地址），改写没有动它们。
