@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { gradeItem, summarize, UngradableItemError } from "./grade";
+import { DEFAULT_WRITING_POINTS, gradeItem, scoreCounted, summarize, UngradableItemError, writingMax } from "./grade";
 import { normalizeAnswer, normalizeBase } from "./normalize";
 import type { Item } from "@/schema/content";
 
@@ -109,9 +109,50 @@ describe("summarize", () => {
       gradeItem(mcq, ""),
       gradeItem({ prompt: { type: "writing", task: "x", images: [], minWords: 25 }, answer: null, points: 0 }, "x"),
     ]);
-    expect(s).toEqual({ score: 1, max: 3, percent: 33.3, correct: 1, incorrect: 1, unanswered: 1, manual: 1 });
+    // The writing item is unmarked, so the total is objective only.
+    expect(s).toEqual({
+      score: 1,
+      max: 3,
+      percent: 33.3,
+      correct: 1,
+      incorrect: 1,
+      unanswered: 1,
+      manual: 1,
+      writingPending: 1,
+      writingScore: 0,
+      writingMax: 0,
+    });
   });
-  it("percent is null when nothing is auto-gradable", () => {
+  it("percent is null when nothing is gradable", () => {
     expect(summarize([]).percent).toBeNull();
+  });
+
+  const marked = (score: number, max: number) => ({ status: "manual" as const, score, max, graded: true });
+  const pending = { status: "manual" as const, score: 0, max: 0 };
+
+  it("keeps writing out of the total until every writing item is marked", () => {
+    const objective = [gradeItem(mcq, "B"), gradeItem(mcq, "A")];
+    const some = summarize([...objective, marked(4, 5), pending]);
+    expect(some).toMatchObject({ score: 1, max: 2, percent: 50, writingPending: 1, writingScore: 4, writingMax: 5 });
+    const all = summarize([...objective, marked(4, 5), marked(3, 5)]);
+    expect(all).toMatchObject({ score: 8, max: 12, percent: 66.7, writingPending: 0, writingScore: 7, writingMax: 10, manual: 2 });
+  });
+  it("a blank writing answer scored 0 counts as marked", () => {
+    expect(summarize([gradeItem(mcq, "B"), marked(0, 5)])).toMatchObject({ score: 1, max: 6, writingPending: 0 });
+  });
+  it("without writing nothing changes", () => {
+    expect(summarize([gradeItem(mcq, "B")])).toMatchObject({ score: 1, max: 1, percent: 100, manual: 0, writingPending: 0, writingMax: 0 });
+  });
+  it("scoreCounted drops writing only while something is pending", () => {
+    expect(scoreCounted(marked(4, 5), 1)).toEqual({ score: 0, max: 0 });
+    expect(scoreCounted(marked(4, 5), 0)).toEqual({ score: 4, max: 5 });
+    expect(scoreCounted({ status: "correct", score: 1, max: 1 }, 2)).toEqual({ score: 1, max: 1 });
+  });
+});
+
+describe("writingMax", () => {
+  it("uses the item's points, or the default when it has none", () => {
+    expect(writingMax({ points: 0 })).toBe(DEFAULT_WRITING_POINTS);
+    expect(writingMax({ points: 8 })).toBe(8);
   });
 });

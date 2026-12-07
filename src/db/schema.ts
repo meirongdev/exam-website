@@ -140,6 +140,9 @@ export const responses = pgTable(
     maxScore: integer("max_score"),
     correctAnswer: text("correct_answer"),
     explanation: text("explanation"),
+    /** Writing items: the admin's comment, and when the item was marked (also set for a blank answer, scored 0 on submit). */
+    feedback: text("feedback"),
+    gradedAt: timestamp("graded_at", { withTimezone: true }),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [primaryKey({ columns: [t.attemptId, t.itemId] })],

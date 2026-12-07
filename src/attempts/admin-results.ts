@@ -1,10 +1,11 @@
-import { asc, desc, eq, isNotNull, sql } from "drizzle-orm";
+import { and, asc, desc, eq, isNotNull, isNull, sql } from "drizzle-orm";
 import type { Db } from "@/db";
 import { attempts, responses, students } from "@/db/schema";
 import type { PaperKind } from "@/schema/content";
 import { AttemptError } from "./errors";
 import {
   buildAttemptResult,
+  countPendingWriting,
   DEADLINE_GRACE_MS,
   displayValue,
   itemsInScope,
@@ -59,9 +60,11 @@ export type AttemptBrief = {
   score: number | null;
   maxScore: number | null;
   percent: number | null;
+  /** Writing items still unmarked (submitted attempts only). Until they are marked, the score covers the objective items only. */
+  writingPending: number;
 };
 
-function brief(a: AttemptRow, paperItemIds: ReadonlySet<number>, now: Date): AttemptBrief {
+function brief(a: AttemptRow, paperItemIds: ReadonlySet<number>, now: Date, writingPending: number): AttemptBrief {
   return {
     id: a.id,
     mode: a.mode,
@@ -73,6 +76,7 @@ function brief(a: AttemptRow, paperItemIds: ReadonlySet<number>, now: Date): Att
     score: a.score,
     maxScore: a.maxScore,
     percent: percentOf(a.score, a.maxScore),
+    writingPending,
   };
 }
 
@@ -92,6 +96,10 @@ export type PaperResultRow = {
   bestPercent: number | null;
   /** The most recent attempt of any kind (what to show when nothing counts yet). */
   latest: AttemptBrief | null;
+  /** The earliest submitted attempt with writing still to mark, if any (where "去批改" goes). */
+  firstToMark: AttemptBrief | null;
+  /** How many of this student's attempts have writing to mark. */
+  attemptsToMark: number;
 };
 
 export type PaperResults = {
@@ -104,6 +112,9 @@ export type PaperResults = {
     averagePercent: number | null;
     maxPercent: number | null;
     minPercent: number | null;
+    /** Attempts of active students with writing to mark, and how many of the counted ones are among them (their % has no writing yet). */
+    attemptsToMark: number;
+    countedToMark: number;
   };
   rows: PaperResultRow[];
 };
@@ -121,10 +132,11 @@ export async function listPaperResults(db: Db, paperId: number, now: Date): Prom
     .from(students)
     .orderBy(asc(students.username));
 
+  const pending = await countPendingWriting(db, attemptRows.map((a) => a.id));
   const byStudent = new Map<number, AttemptBrief[]>();
   for (const a of attemptRows) {
     const list = byStudent.get(a.studentId) ?? [];
-    list.push(brief(a, paperItemIds, now));
+    list.push(brief(a, paperItemIds, now, pending.get(a.id) ?? 0));
     byStudent.set(a.studentId, list);
   }
 
@@ -140,6 +152,8 @@ export async function listPaperResults(db: Db, paperId: number, now: Date): Prom
       counted: full[0] ?? null,
       bestPercent: percents.length ? Math.max(...percents) : null,
       latest: [...mine].sort(byStartedDesc)[0] ?? null,
+      firstToMark: [...mine].filter((a) => a.writingPending > 0).sort((x, y) => bySubmittedDesc(y, x))[0] ?? null,
+      attemptsToMark: mine.filter((a) => a.writingPending > 0).length,
     });
   }
 
@@ -154,6 +168,8 @@ export async function listPaperResults(db: Db, paperId: number, now: Date): Prom
       averagePercent: scored.length ? Math.round((scored.reduce((s, p) => s + p, 0) / scored.length) * 10) / 10 : null,
       maxPercent: scored.length ? Math.max(...scored) : null,
       minPercent: scored.length ? Math.min(...scored) : null,
+      attemptsToMark: active.reduce((n, r) => n + r.attemptsToMark, 0),
+      countedToMark: counted.filter((r) => r.counted!.writingPending > 0).length,
     },
     rows,
   };
@@ -165,6 +181,17 @@ export async function countSubmittedStudentsByPaper(db: Db): Promise<Map<number,
     .select({ paperId: attempts.paperId, n: sql<number>`count(distinct ${attempts.studentId})::int` })
     .from(attempts)
     .where(isNotNull(attempts.submittedAt))
+    .groupBy(attempts.paperId);
+  return new Map(rows.map((r) => [r.paperId, r.n]));
+}
+
+/** For the paper list: how many submitted attempts on each paper have writing waiting to be marked. */
+export async function countAttemptsToMarkByPaper(db: Db): Promise<Map<number, number>> {
+  const rows = await db
+    .select({ paperId: attempts.paperId, n: sql<number>`count(distinct ${attempts.id})::int` })
+    .from(responses)
+    .innerJoin(attempts, eq(attempts.id, responses.attemptId))
+    .where(and(isNotNull(attempts.submittedAt), eq(responses.status, "manual"), isNull(responses.gradedAt)))
     .groupBy(attempts.paperId);
   return new Map(rows.map((r) => [r.paperId, r.n]));
 }
@@ -199,9 +226,11 @@ export async function getAttemptDetail(db: Db, attemptId: number, now: Date): Pr
   const paperItemIds = new Set(paper.parts.flatMap((p) => p.items.map((i) => i.id)));
 
   const mine = await db.select().from(attempts).where(eq(attempts.studentId, a.studentId)).orderBy(desc(attempts.startedAt), desc(attempts.id));
-  const siblings = mine.filter((x) => x.paperId === a.paperId).map((x) => brief(x, paperItemIds, now));
+  const sameStudentSamePaper = mine.filter((x) => x.paperId === a.paperId);
+  const pending = await countPendingWriting(db, sameStudentSamePaper.map((x) => x.id));
+  const siblings = sameStudentSamePaper.map((x) => brief(x, paperItemIds, now, pending.get(x.id) ?? 0));
 
-  const self = brief(a, paperItemIds, now);
+  const self = brief(a, paperItemIds, now, pending.get(a.id) ?? 0);
   let result: AttemptResult | null = null;
   let saved: SavedAnswer[] = [];
   if (a.submittedAt) {

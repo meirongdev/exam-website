@@ -1,9 +1,9 @@
-import { and, desc, eq, inArray, isNull } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import type { Db } from "@/db";
 import { attempts, papers, responses, tests } from "@/db/schema";
 import { answerBlockers } from "@/content/checks";
 import { getPaperTestId, loadTest, type ItemRow, type PaperRow, type PartRow, type TestRow } from "@/content/repository";
-import { gradeItem, summarize, type ItemResult } from "@/grading/grade";
+import { gradeItem, isBlank, scoreCounted, summarize, writingMax, type ItemResult, type ScoredItem } from "@/grading/grade";
 import type { PaperKind } from "@/schema/content";
 import { AttemptError } from "./errors";
 import { getPaperContent, publishedTestSlugs } from "./paper-cache";
@@ -104,6 +104,21 @@ export async function listPublishedPapers(db: Db, studentId: number): Promise<Pa
   return out;
 }
 
+/**
+ * For submitted attempts: how many of their writing items still wait for the admin's mark.
+ * Attempts with none are absent from the map. Counts only; carries no answers.
+ */
+export async function countPendingWriting(db: Db, attemptIds: number[]): Promise<Map<number, number>> {
+  if (!attemptIds.length) return new Map();
+  const rows = await db
+    .select({ attemptId: responses.attemptId, n: sql<number>`count(*)::int` })
+    .from(responses)
+    .innerJoin(attempts, eq(attempts.id, responses.attemptId))
+    .where(and(inArray(responses.attemptId, attemptIds), isNotNull(attempts.submittedAt), eq(responses.status, "manual"), isNull(responses.gradedAt)))
+    .groupBy(responses.attemptId);
+  return new Map(rows.map((r) => [r.attemptId, r.n]));
+}
+
 function countItems(paper: StudentPaper): number {
   return paper.parts.reduce((n, p) => n + p.items.length, 0);
 }
@@ -114,7 +129,18 @@ export type PaperOverview = {
   kind: PaperKind;
   durationMin: number;
   parts: { number: number; from: number; to: number; count: number }[];
-  history: { id: number; mode: Mode; startedAt: Date; submittedAt: Date | null; score: number | null; maxScore: number | null; itemCount: number; isRetry: boolean }[];
+  history: {
+    id: number;
+    mode: Mode;
+    startedAt: Date;
+    submittedAt: Date | null;
+    score: number | null;
+    maxScore: number | null;
+    itemCount: number;
+    isRetry: boolean;
+    /** Writing items not marked yet: the score then covers the objective items only. */
+    writingPending: number;
+  }[];
 };
 
 export async function getPaperOverview(db: Db, studentId: number, paperId: number): Promise<PaperOverview> {
@@ -126,6 +152,7 @@ export async function getPaperOverview(db: Db, studentId: number, paperId: numbe
     .from(attempts)
     .where(and(eq(attempts.studentId, studentId), eq(attempts.paperId, paperId)))
     .orderBy(desc(attempts.startedAt));
+  const pending = await countPendingWriting(db, own.map((a) => a.id));
   return {
     paperId,
     testTitle: content.testTitle,
@@ -146,6 +173,7 @@ export async function getPaperOverview(db: Db, studentId: number, paperId: numbe
       maxScore: a.maxScore,
       itemCount: a.itemIds.length,
       isRetry: a.retryOf != null,
+      writingPending: pending.get(a.id) ?? 0,
     })),
   };
 }
@@ -381,12 +409,16 @@ export async function submitAttempt(db: Db, studentId: number, attemptId: number
   if (a.submittedAt) return;
   const { paper } = await loadPaper(db, a.paperId);
   const rows = await db.select().from(responses).where(eq(responses.attemptId, attemptId));
-  const results: ItemResult[] = [];
+  const results: ScoredItem[] = [];
   for (const { item, part } of itemsInScope(paper, a.itemIds)) {
     const r = rows.find((x) => x.itemId === item.id);
     const result = gradeItem(item, r?.value);
-    results.push(result);
-    await upsertResponse(db, attemptId, item.id, gradedSnapshot(item, part, result), now);
+    const snap = gradedSnapshot(item, part, result);
+    // Nothing to mark in a blank writing answer: it scores 0 now and never waits in the admin's queue.
+    const blankWriting = item.prompt.type === "writing" && isBlank(r?.value);
+    if (blankWriting) Object.assign(snap, { score: 0, maxScore: writingMax(item), gradedAt: now });
+    results.push({ status: result.status, score: snap.score ?? 0, max: snap.maxScore ?? 0, graded: blankWriting });
+    await upsertResponse(db, attemptId, item.id, snap, now);
   }
   const summary = summarize(results);
   // An exam submitted late (auto-submit on load) is stamped at its deadline.
@@ -411,6 +443,12 @@ export type ResultItem = {
   max: number;
   correctAnswer: string | null;
   explanation: string | null;
+  /** Writing only: the admin has marked it (a blank answer counts, scored 0). `score` and `max` are real from then on. */
+  graded: boolean;
+  /** Writing only: the admin's comment. */
+  feedback: string | null;
+  /** Writing only: what it is (or will be) marked out of. `max` stays 0 until it is marked. */
+  markMax: number | null;
 };
 
 export type AttemptResult = {
@@ -426,6 +464,11 @@ export type AttemptResult = {
   max: number;
   percent: number | null;
   counts: { correct: number; incorrect: number; unanswered: number; manual: number };
+  /**
+   * Writing items of this attempt: how many are still unmarked and what the marked ones got.
+   * While any is unmarked, `score` / `max` / `percent` cover the objective items only.
+   */
+  writing: { total: number; pending: number; score: number; max: number };
   parts: { number: number; score: number; max: number }[];
   items: ResultItem[];
 };
@@ -480,10 +523,13 @@ export async function buildAttemptResult(db: Db, a: AttemptRow): Promise<Attempt
       max: r?.maxScore ?? (item.prompt.type === "writing" ? 0 : item.points),
       correctAnswer: graded.correctAnswer,
       explanation: graded.explanation,
+      graded: item.prompt.type === "writing" && r?.gradedAt != null,
+      feedback: item.prompt.type === "writing" ? (r?.feedback ?? null) : null,
+      markMax: item.prompt.type === "writing" ? (r?.gradedAt != null && r.maxScore ? r.maxScore : writingMax(item)) : null,
     };
   });
   const partNumbers = [...new Set(items.map((i) => i.part))];
-  const summary = summarize(items.map((i) => ({ status: i.status, score: i.score, max: i.max }) as ItemResult));
+  const summary = summarize(items.map((i) => ({ status: i.status, score: i.score, max: i.max, graded: i.graded })));
   return {
     id: a.id,
     paperId: a.paperId,
@@ -497,8 +543,9 @@ export async function buildAttemptResult(db: Db, a: AttemptRow): Promise<Attempt
     max: summary.max,
     percent: summary.percent,
     counts: { correct: summary.correct, incorrect: summary.incorrect, unanswered: summary.unanswered, manual: summary.manual },
+    writing: { total: summary.manual, pending: summary.writingPending, score: summary.writingScore, max: summary.writingMax },
     parts: partNumbers.map((n) => {
-      const its = items.filter((i) => i.part === n);
+      const its = items.filter((i) => i.part === n).map((i) => scoreCounted(i, summary.writingPending));
       return { number: n, score: its.reduce((s, i) => s + i.score, 0), max: its.reduce((s, i) => s + i.max, 0) };
     }),
     items,

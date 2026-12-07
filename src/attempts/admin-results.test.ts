@@ -60,10 +60,15 @@ let alice: number;
 let bob: number;
 let carol: number;
 
-/** Answers `n` of the three Part 1 items correctly, then submits. Returns the attempt id. */
+/**
+ * Answers `n` of the three Part 1 items correctly, writes something for the writing task (so it
+ * waits for the admin's mark and the score covers the objective items only), then submits.
+ * Returns the attempt id.
+ */
 async function finishedExam(student: number, correct: number, start: Date, end: Date): Promise<number> {
   const id = await startAttempt(db, student, { paperId, mode: "exam" }, start);
   for (let i = 0; i < correct; i++) await saveResponse(db, student, id, itemIds[i], { value: "B" }, start);
+  await saveResponse(db, student, id, itemIds[5], { value: "Dear Sam, thank you for the invitation." }, start);
   await submitAttempt(db, student, id, end);
   return id;
 }
@@ -129,6 +134,7 @@ describe("listPaperResults", () => {
 
     const again = await startRetry(db, alice, first, "all", at(60));
     for (const i of [0, 1, 2]) await saveResponse(db, alice, again, itemIds[i], { value: "B" }, at(61));
+    await saveResponse(db, alice, again, itemIds[5], { value: "Dear Sam, thank you." }, at(61));
     await submitAttempt(db, alice, again, at(70));
     [row] = (await listPaperResults(db, paperId, at(80))).rows;
     expect(row.counted).toMatchObject({ id: again, percent: 60, isRetry: true });
@@ -151,7 +157,15 @@ describe("listPaperResults", () => {
     await finishedExam(bob, 1, T0, at(20)); // 20%
     await startAttempt(db, carol, { paperId, mode: "exam" }, at(120)); // in progress
     const r = await listPaperResults(db, paperId, at(130));
-    expect(r.summary).toEqual({ activeStudents: 3, submittedStudents: 2, averagePercent: 40, maxPercent: 60, minPercent: 20 });
+    expect(r.summary).toEqual({
+      activeStudents: 3,
+      submittedStudents: 2,
+      averagePercent: 40,
+      maxPercent: 60,
+      minPercent: 20,
+      attemptsToMark: 3, // alice twice, bob once: all wrote something that is not marked yet
+      countedToMark: 2, // alice's latest and bob's
+    });
     expect(r.rows[2]).toMatchObject({ counted: null, latest: { status: "open" } });
   });
 
@@ -171,7 +185,7 @@ describe("listPaperResults", () => {
     await setStudentDisabled(db, carol, true);
     const r = await listPaperResults(db, paperId, at(30));
     expect(r.rows.map((x) => [x.student.username, x.student.disabled])).toEqual([["alice", false], ["bob", true]]);
-    expect(r.summary).toEqual({ activeStudents: 1, submittedStudents: 0, averagePercent: null, maxPercent: null, minPercent: null });
+    expect(r.summary).toEqual({ activeStudents: 1, submittedStudents: 0, averagePercent: null, maxPercent: null, minPercent: null, attemptsToMark: 0, countedToMark: 0 });
     expect(r.rows[1].counted).toMatchObject({ percent: 60 }); // still visible on its own row
   });
 
@@ -197,6 +211,9 @@ describe("getAttemptDetail", () => {
     expect(d.result).toMatchObject({ score: 2, max: 5, percent: 40 });
     expect(d.result?.items[0]).toMatchObject({ yourAnswer: "B  banana", status: "correct" });
     expect(d.result?.items[2]).toMatchObject({ status: "unanswered", correctAnswer: "B  banana" });
+    expect(d.result?.items[5]).toMatchObject({ type: "writing", status: "manual", graded: false, value: "Dear Sam, thank you for the invitation." });
+    expect(d.result?.writing).toEqual({ total: 1, pending: 1, score: 0, max: 0 });
+    expect(d.attempt.writingPending).toBe(1);
     expect(d.saved).toEqual([]);
     // The student-facing function keeps refusing other students' attempts.
     await expect(getAttemptResult(db, bob, id)).rejects.toBeInstanceOf(AttemptError);
