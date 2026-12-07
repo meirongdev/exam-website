@@ -148,6 +148,7 @@ pnpm s3:check      # 对 S3_ENDPOINT/S3_BUCKET 指向的存储做读写/分页/�
 - Next.js 16 启用了 Cache Components：读取 cookies/数据库的组件必须放在 `<Suspense>` 内；读当前时间前先 `await io()`。
 - Next.js 16 会把最近访问的页面隐藏保留在 DOM 中：单选框 `name` 必须全局唯一（含作答 id 或用 `useId()`）；端到端测试的定位器要加 `:visible`。
 - 代码中的标识符使用英文；面向用户的文案使用中文，集中管理便于以后国际化。
+- 给用户看的日期时间一律经 `src/time.ts` 的 `formatDateTime`（默认 `Asia/Singapore`，`APP_TIME_ZONE` 可改）。容器是 UTC，不要在页面里直接 `new Intl.DateTimeFormat` 或 `toLocale*String` 而不带时区，否则会差 8 小时。
 - 提交信息使用简洁的英文或中文，说明“为什么”而不只是“改了什么”。
 
 <!-- BEGIN:nextjs-agent-rules -->

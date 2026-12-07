@@ -7,10 +7,9 @@ import { AttemptError, getPaperOverview } from "@/attempts/service";
 import { getDb } from "@/db";
 import { t } from "@/features/student/copy";
 import { StartForm } from "@/features/student/StartForm";
+import { formatDateTime } from "@/time";
 
 export const metadata: Metadata = { title: "开始练习" };
-
-const fmt = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
 
 async function Overview({ params }: Pick<PageProps<"/papers/[paperId]">, "params">) {
   const me = await requireStudent();
@@ -31,7 +30,7 @@ async function Overview({ params }: Pick<PageProps<"/papers/[paperId]">, "params
       </h1>
       {inProgress && (
         <Link href={`/attempts/${inProgress.id}`} className="block rounded-lg border border-amber-300 bg-amber-50 p-4 text-amber-900">
-          继续未完成的作答（{t.mode[inProgress.mode]}，{fmt.format(inProgress.startedAt)} 开始）→
+          继续未完成的作答（{t.mode[inProgress.mode]}，{formatDateTime(inProgress.startedAt)} 开始）→
         </Link>
       )}
       <StartForm paperId={o.paperId} durationMin={o.durationMin} parts={o.parts} />
@@ -44,7 +43,7 @@ async function Overview({ params }: Pick<PageProps<"/papers/[paperId]">, "params
               .map((h) => (
                 <li key={h.id}>
                   <Link href={`/attempts/${h.id}/result`} className="flex items-center gap-3 px-4 py-2 text-sm hover:bg-slate-50">
-                    <span>{fmt.format(h.submittedAt!)}</span>
+                    <span>{formatDateTime(h.submittedAt)}</span>
                     <span className="text-slate-500">
                       {t.mode[h.mode]}
                       {h.isRetry ? ` · ${t.retryBadge}` : ""} · {h.itemCount} 题
