@@ -30,9 +30,10 @@ Cloudflare Tunnel → Cilium Gateway → exam-website (1 副本) ──▶ apps-
 | 集群里的 apps-pg：`exam` 库的表结构与数据 | ✅ 2026-12-07 | `pnpm db:migrate` + `pnpm migrate-data`：5 张内容表逐表行数与摘要和本地快照一致，学生表为空，已发布试卷 16 份 |
 | 迁移工具（`pnpm migrate-data`） | ✅ | 17 个单元测试；干跑、`--apply`、`--verify-only` 都在真实数据上跑过 |
 | 镜像构建（amd64） | ✅ 模拟构建 | OrbStack 里用 `--platform linux/amd64` 模拟构建通过（镜像架构 amd64，构建期守卫通过）；**冒烟只在 arm64 跑过**，原生 amd64 由 CI 构建 |
-| GitHub Actions（`ci.yml`、`image.yml`） | ⚠️ 只做了静态检查 | actionlint 通过；**还没有真正跑过**，首次 push 才会知道 arm64 runner、ghcr 权限是否可用 |
-| 集群内：Vault 动态凭据、ExternalSecret、HTTPRoute、ArgoCD 同步 | ❌ 未验证 | 需要先做 §4 第 3、4 步剩下的部分，再部署 |
-| homelab 仓库侧：apps-pg initdb、`database.tf`、备份脚本里的 `exam` | ❌ 未做 | 活实例的租户已建，但**这三处还没改**；备份脚本没加就是静默不备份，见 §4 第 4 步 |
+| GitHub Actions（`ci.yml`、`image.yml`） | ✅ 2026-12-07 | 原生 amd64 + arm64 构建并合并成多架构 index，ghcr 包是 public，匿名可按 digest 拉取 |
+| 集群内：Vault 动态凭据、ExternalSecret、HTTPRoute、ArgoCD 同步 | ✅ 2026-12-07 | `personal-services` 与 `gateway` 都是 Synced + Healthy；`exam-website-env` 同步成功；HTTPRoute `Accepted` 与 `ResolvedRefs` 为 True；Pod 1/1 Running；`https://exam.meirong.dev/api/health` 返回 200；未登录访问 `/` 与 `/admin` 跳登录页，`/api/assets/*` 返回 401 |
+| homelab 仓库侧：apps-pg initdb、`database.tf`、备份脚本里的 `exam`、homepage、Uptime Kuma | ✅ 2026-12-07 | homelab 仓库提交 `a9d16488`；活实例上 `backup_reader` 对 `exam` 库有 CONNECT（只读查询确认）。**还没有看到过一次真正的夜备产物**，见 §4 第 8 步后的说明 |
+| 管理员登录后看到 18 套试卷、16 份已发布、图片正常 | ⏳ 未做 | 需要管理员口令，由人来做 |
 
 ## 2. 缓存策略（多个学生做同一份卷子）
 
@@ -96,12 +97,9 @@ Cloudflare Tunnel → Cilium Gateway → exam-website (1 副本) ──▶ apps-
      REVOKE CONNECT ON DATABASE exam FROM PUBLIC;
      GRANT exam TO vault WITH ADMIN TRUE, INHERIT FALSE, SET FALSE;
      ```
-   - **还没做（homelab 仓库侧，不做的话重建实例和夜备都会漏掉它）**：
-     - `k8s/helm/manifests/databases/apps-pg.yaml` 的 initdb：把上面四条加进去（照 `create_tenant` 的写法用 `IF NOT EXISTS`），并把 `exam` 加进 `GRANT … TO vault` 的角色列表；
-     - `vault/terraform/database.tf`：`homelab_pg_roles` 加 `"exam" = "exam"`，`homelab_db_consumers` 加 `"exam" = { namespace = "personal-services", db_role = "exam" }`，然后 `just vault plan` → `just vault apply`；
-     - `backup/overlays/homelab/backup-script.yaml` 加 `pg_dump exam` 一段，**并在活实例上执行 `GRANT CONNECT ON DATABASE exam TO backup_reader;`**。漏了这步是静默不备份，CI 查不出来。
+   - **homelab 仓库侧：✅ 2026-12-07 已做**（homelab 提交 `a9d16488`）：initdb 补了同样的 SQL（`exam` 加进 `GRANT … TO vault` 与 `backup_reader` 的 CONNECT 列表）；`vault/terraform/database.tf` 有 `exam` 的 role 与消费方 `db-exam`；备份脚本加了 `pg_dump exam`；活实例上 `GRANT CONNECT ON DATABASE exam TO backup_reader` 已手工执行。漏了最后一项是静默不备份，CI 查不出来。
 5. **[集群] 初始化表结构和数据**：见 §5。**✅ 2026-12-07 已完成并核对**。以后改了 schema，也要先做这一步（`pnpm db:migrate`）再升级镜像。
-6. **清单（提交给 ArgoCD）**：把 `deploy/k8s/exam-website.yaml` 复制为 `homelab/k8s/helm/manifests/personal-services/exam-website.yaml`，`deploy/k8s/route-exam-website.yaml` 复制为 `homelab/k8s/helm/manifests/gateway/route-exam-website.yaml`；把镜像占位符换成第 1 步的 pin（域名已定为 `exam.meirong.dev`，不用改）。kubeconform 会跳过 CRD，所以提交前建议再做一次服务端 dry-run（不会创建任何东西）：`kubectl --context k3s-homelab apply --server-side --dry-run=server -f <文件>`。然后 `just check`，通过后提交（homelab 的约定：Conventional Commits，不加 `Co-Authored-By`，没被要求不 push）。push 之后 ArgoCD 在 3 分钟内同步。
+6. **清单（提交给 ArgoCD）**：✅ 2026-12-07 已部署（homelab 提交 `a9d16488`，镜像钉 `sha-7445d49`）。做法：把 `deploy/k8s/exam-website.yaml` 复制为 `homelab/k8s/helm/manifests/personal-services/exam-website.yaml`，`deploy/k8s/route-exam-website.yaml` 复制为 `homelab/k8s/helm/manifests/gateway/route-exam-website.yaml`；把镜像占位符换成第 1 步的 pin（域名已定为 `exam.meirong.dev`，不用改）。kubeconform 会跳过 CRD，所以提交前建议再做一次服务端 dry-run（不会创建任何东西）：`kubectl --context k3s-homelab apply --server-side --dry-run=server -f <文件>`。然后 `just check`，通过后提交（homelab 的约定：Conventional Commits，不加 `Co-Authored-By`，没被要求不 push）。push 之后 ArgoCD 在 3 分钟内同步。
 7. **验收**（全部显式写 `--context`；以下只读，不改集群）：
    ```bash
    kubectl --context oracle-k3s -n argocd get applications personal-services gateway    # Synced + Healthy
@@ -111,7 +109,9 @@ Cloudflare Tunnel → Cilium Gateway → exam-website (1 副本) ──▶ apps-
    curl -sS -o /dev/null -w '%{http_code}\n' https://exam.meirong.dev/api/health         # 200
    ```
    再用管理员账号登录后台，确认能看到 18 套试卷、16 份已发布，打开一份已发布的卷子，图片正常（图片来自 Garage）。
-8. homepage 卡片与 Uptime Kuma 监控各加一条（`homelab/docs/runbooks/add-service.md` 步骤 5、6）。
+8. homepage 卡片与 Uptime Kuma 监控各加一条（`homelab/docs/runbooks/add-service.md` 步骤 5、6）：✅ 已加（同一次 homelab 提交）。
+
+   **夜备**：`exam` 库没有自己的 PVC，`pg_dump exam` 是它唯一的备份。第一次夜备跑完后，去看 Job 日志里有没有 `exam.dump = … bytes`（出现 `[warn] pg_dump exam failed` 就是 CONNECT 没授上）。看到之前，不要删本地的 `exam-website-before-purge-2026-12-07.bundle`。
 
 ## 5. 数据库初始化与数据迁移（部署之前做，不属于部署）
 
