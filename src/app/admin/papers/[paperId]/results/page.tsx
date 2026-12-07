@@ -26,6 +26,7 @@ function ResultCells({ row }: { row: PaperResultRow }) {
         <td className="px-3 py-2">{c.mode[counted.mode]}{counted.isRetry ? ` · ${c.retry}` : ""}</td>
         <td className="px-3 py-2 font-medium">
           {counted.score}/{counted.maxScore} <span className="font-normal text-slate-600"><Pct value={counted.percent} /></span>
+          {counted.writingPending > 0 && <span className="ml-2 rounded bg-sky-100 px-1.5 py-0.5 text-xs font-normal text-sky-900">{c.writingToMark}</span>}
         </td>
         <td className="px-3 py-2"><Pct value={row.bestPercent} /></td>
       </>
@@ -82,6 +83,11 @@ async function Results({ params }: Pick<PageProps<"/admin/papers/[paperId]/resul
           </div>
         ))}
       </dl>
+      {s.attemptsToMark > 0 && (
+        <p role="status" className="rounded-lg border border-sky-200 bg-sky-50 p-3 text-sm text-sky-900">
+          {c.toMarkNote(s.attemptsToMark, s.countedToMark)}
+        </p>
+      )}
       <p className="text-xs text-slate-500">成绩取每个学生最近一次已交卷的整卷作答；只做部分题的练习和“只重做错题”不计入。平均、最高、最低不含已停用的学生。</p>
 
       {r.rows.length === 0 ? (
@@ -114,12 +120,20 @@ async function Results({ params }: Pick<PageProps<"/admin/papers/[paperId]/resul
                     <td className="px-3 py-2">{row.attemptCount || "—"}</td>
                     <ResultCells row={row} />
                     <td className="px-3 py-2">
-                      {target && (
-                        <Link href={`/admin/attempts/${target.id}`} className="text-slate-900 underline">
-                          {c.viewAttempt}
-                          <span className="sr-only"> {row.student.displayName} 的作答</span>
-                        </Link>
-                      )}
+                      <div className="flex flex-wrap gap-x-3">
+                        {target && (
+                          <Link href={`/admin/attempts/${target.id}`} className="text-slate-900 underline">
+                            {c.viewAttempt}
+                            <span className="sr-only"> {row.student.displayName} 的作答</span>
+                          </Link>
+                        )}
+                        {row.firstToMark && (
+                          <Link href={`/admin/attempts/${row.firstToMark.id}`} className="font-medium text-sky-800 underline">
+                            {c.goMark}
+                            <span className="sr-only"> {row.student.displayName} 的写作</span>
+                          </Link>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 );

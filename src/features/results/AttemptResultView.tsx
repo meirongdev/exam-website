@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import type { AttemptResult } from "@/attempts/service";
 import { statusLabel, t } from "@/features/student/copy";
 
@@ -32,10 +33,10 @@ export function ScoreCard({ r }: { r: AttemptResult }) {
         <dd>{r.counts.incorrect}</dd>
         <dt>— {t.blank}</dt>
         <dd>{r.counts.unanswered}</dd>
-        {r.counts.manual > 0 && (
+        {r.writing.total > 0 && (
           <>
-            <dt>✎ {t.manual}</dt>
-            <dd>{r.counts.manual}</dd>
+            <dt>✎ {t.writingMarks}</dt>
+            <dd>{r.writing.pending > 0 ? t.writingPending : `${r.writing.score}/${r.writing.max}`}</dd>
           </>
         )}
       </dl>
@@ -51,12 +52,36 @@ export function ScoreCard({ r }: { r: AttemptResult }) {
           ))}
         </tbody>
       </table>
+      {r.writing.pending > 0 && (
+        <p role="status" className="w-full rounded-md border border-sky-200 bg-sky-50 p-2 text-sm text-sky-900">
+          {t.writingPendingNote(r.writing.pending)}
+        </p>
+      )}
     </section>
   );
 }
 
-/** `viewer` only changes the wording of the answer label ("你的答案" for the student, "学生答案" for the admin). */
-export function ItemResultList({ items, viewer }: { items: AttemptResult["items"]; viewer: "student" | "admin" }) {
+/** The label at the right of an item: right / wrong / blank, or for writing where its marking stands. */
+function itemLabel(i: AttemptResult["items"][number]): string {
+  if (i.type !== "writing") return statusLabel[i.status];
+  if (!i.graded) return t.writingPending;
+  return i.value ? `${i.score}/${i.max}` : t.blank;
+}
+
+/**
+ * `viewer` only changes the wording of the answer label ("你的答案" for the student, "学生答案" for
+ * the admin). `renderExtra` lets the admin page put the marking form under a writing answer; the
+ * student page passes nothing.
+ */
+export function ItemResultList({
+  items,
+  viewer,
+  renderExtra,
+}: {
+  items: AttemptResult["items"];
+  viewer: "student" | "admin";
+  renderExtra?: (item: AttemptResult["items"][number]) => ReactNode;
+}) {
   const answerLabel = viewer === "admin" ? "学生答案" : "你的答案";
   return (
     <section className="flex flex-col gap-2">
@@ -67,12 +92,21 @@ export function ItemResultList({ items, viewer }: { items: AttemptResult["items"
             <span className="w-6 font-semibold">{i.number}</span>
             <span className="flex-1">{i.stem && <span className="text-slate-700">{i.stem}</span>}</span>
             <span className="whitespace-nowrap font-medium">
-              {ICON[i.status]} {statusLabel[i.status]}
+              {ICON[i.status]} {itemLabel(i)}
             </span>
           </div>
           <div className="ml-8 mt-1 flex flex-col gap-0.5">
             {i.type === "writing" ? (
-              <p className="whitespace-pre-wrap text-slate-800">{i.value ?? "（未作答）"}</p>
+              <>
+                <p className="whitespace-pre-wrap text-slate-800">{i.value ?? "（未作答）"}</p>
+                {i.feedback && (
+                  <p className="whitespace-pre-wrap rounded-md bg-white/70 p-2 text-slate-800">
+                    <span className="font-medium">{t.teacherComment}：</span>
+                    {i.feedback}
+                  </p>
+                )}
+                {renderExtra?.(i)}
+              </>
             ) : (
               <>
                 <p>

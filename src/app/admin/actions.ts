@@ -16,6 +16,8 @@ import {
   updatePart,
 } from "@/content/repository";
 import { getDb } from "@/db";
+import { AttemptError } from "@/attempts/errors";
+import { gradeWriting, MAX_FEEDBACK_LENGTH } from "@/attempts/grade-writing";
 import { createStudent, DuplicateUsernameError, setStudentDisabled, setStudentPassword, unlockStudent } from "@/attempts/students";
 import { AnswerKey, ItemPrompt, PartExample, Stimulus } from "@/schema/content";
 
@@ -183,4 +185,31 @@ export async function setStudentDisabledAction(studentId: number, disabled: bool
   await setStudentDisabled(await getDb(), studentId, disabled);
   refresh();
   return { ok: true, message: disabled ? "已停用" : "已启用" };
+}
+
+// ---------------------------------------------------------------------------
+// Writing marks
+// ---------------------------------------------------------------------------
+
+const WritingMarkInput = z.object({
+  score: z.number().int("得分必须是整数").min(0, "得分不能为负"),
+  feedback: z.string().max(MAX_FEEDBACK_LENGTH, `评语最多 ${MAX_FEEDBACK_LENGTH} 字`).nullable(),
+});
+
+/** Marks one writing item of a submitted attempt. The range of the score is checked against the item's maximum in `gradeWriting`. */
+export async function gradeWritingAction(attemptId: number, itemId: number, input: z.input<typeof WritingMarkInput>): Promise<ActionResult> {
+  await requireAdmin();
+  try {
+    const mark = WritingMarkInput.parse(input);
+    const r = await gradeWriting(await getDb(), attemptId, itemId, mark, new Date());
+    refresh();
+    return {
+      ok: true,
+      message: r.pending > 0 ? `已保存 ${r.score}/${r.max}，还有 ${r.pending} 道写作题未批改` : `已保存 ${r.score}/${r.max}，总分 ${r.total.score}/${r.total.max}`,
+    };
+  } catch (e) {
+    if (e instanceof AttemptError) return { ok: false, error: e.message };
+    if (e instanceof z.ZodError) return { ok: false, error: e.issues.map((i) => i.message).join("；") };
+    return { ok: false, error: errorMessage(e) };
+  }
 }

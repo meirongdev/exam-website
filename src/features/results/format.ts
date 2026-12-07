@@ -19,6 +19,10 @@ export const adminResultsCopy = {
   attemptsOfStudent: "该学生在这份卷子上的所有作答",
   viewAttempt: "查看",
   viewResults: "查看成绩",
+  writingToMark: "写作待批改",
+  goMark: "去批改",
+  toMarkNote: (attempts: number, counted: number) =>
+    `${attempts} 份作答的写作还没批改。${counted > 0 ? `其中 ${counted} 份是下表里计入的作答，它们的百分比和上面的统计暂时只含选择和填空题。` : ""}`,
 } as const;
 
 /** Whole minutes between two instants, or null if either is missing. Exams only: practice has no real clock. */

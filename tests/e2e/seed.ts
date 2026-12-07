@@ -140,16 +140,27 @@ await createStudent(db, { username: "e2e-student", displayName: "小明", passwo
 await createStudent(db, { username: "e2e-locked", displayName: "小锁", password: "locked-pass" });
 console.log(`seeded published test ${studentTestId} and student e2e-student`);
 
-// Students for the admin results view: one has handed in an exam (3 of 5 correct), the other has done nothing.
+// Students for the admin results view: one has handed in an exam (3 of 5 correct, writing not marked yet),
+// the other has done nothing. A third one is only for the marking test, which changes its attempt.
 const studentItems = studentTest.papers[0].parts.flatMap((part) => part.items);
 const reporter = await createStudent(db, { username: "e2e-report", displayName: "小报", password: "report-pass" });
 await createStudent(db, { username: "e2e-idle", displayName: "小闲", password: "idle-pass" });
 const reportPaperId = studentTest.papers[0].id;
 const started = new Date();
 const reportAttempt = await startAttempt(db, reporter, { paperId: reportPaperId, mode: "exam" }, started);
+const writingItem = studentItems[5]; // the writing task, out of the default 5
 for (const [index, value] of [[0, "B"], [1, "A"], [3, "A"], [4, "eat"]] as const) {
   await saveResponse(db, reporter, reportAttempt, studentItems[index].id, { value }, started);
 }
+await saveResponse(db, reporter, reportAttempt, writingItem.id, { value: "Dear Sam, please come to my house on Saturday." }, started);
 await submitAttempt(db, reporter, reportAttempt, new Date(started.getTime() + 60_000));
-console.log("seeded e2e-report (submitted exam, 3/5) and e2e-idle");
+console.log("seeded e2e-report (submitted exam, 3/5, writing waiting to be marked) and e2e-idle");
+
+// Only the marking test touches this one: 1 of 5 correct, and a writing answer to mark.
+const marked = await createStudent(db, { username: "e2e-mark", displayName: "小批", password: "mark-pass" });
+const markAttempt = await startAttempt(db, marked, { paperId: reportPaperId, mode: "exam" }, started);
+await saveResponse(db, marked, markAttempt, studentItems[0].id, { value: "B" }, started);
+await saveResponse(db, marked, markAttempt, writingItem.id, { value: "Hi Tom, I like your new bike. Can I ride it?" }, started);
+await submitAttempt(db, marked, markAttempt, new Date(started.getTime() + 60_000));
+console.log("seeded e2e-mark (submitted exam, 1/5, writing waiting to be marked)");
 process.exit(0);

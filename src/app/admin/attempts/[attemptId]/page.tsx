@@ -7,6 +7,7 @@ import { requireAdmin } from "@/auth/admin";
 import { getAttemptDetail, type AttemptBrief } from "@/attempts/admin-results";
 import { AttemptError } from "@/attempts/service";
 import { getDb } from "@/db";
+import { GradeWritingForm } from "@/features/admin/GradeWritingForm";
 import { ItemResultList, ScoreCard } from "@/features/results/AttemptResultView";
 import { adminResultsCopy as c, elapsedMinutes } from "@/features/results/format";
 import { formatDateTime } from "@/time";
@@ -16,7 +17,7 @@ export const metadata: Metadata = { title: "学生作答" };
 
 function briefLine(a: AttemptBrief): string {
   const score = a.status === "submitted" && a.score != null ? `${a.score}/${a.maxScore}${a.percent != null ? `（${a.percent}%）` : ""}` : c.status[a.status];
-  return `${formatDateTime(a.startedAt)} · ${c.mode[a.mode]}${a.isRetry ? ` · ${c.retry}` : ""}${a.wholePaper ? "" : ` · ${c.partial}`} · ${score}`;
+  return `${formatDateTime(a.startedAt)} · ${c.mode[a.mode]}${a.isRetry ? ` · ${c.retry}` : ""}${a.wholePaper ? "" : ` · ${c.partial}`} · ${score}${a.writingPending > 0 ? ` · ${c.writingToMark}` : ""}`;
 }
 
 async function Detail({ params }: Pick<PageProps<"/admin/attempts/[attemptId]">, "params">) {
@@ -55,7 +56,15 @@ async function Detail({ params }: Pick<PageProps<"/admin/attempts/[attemptId]">,
       {d.result ? (
         <>
           <ScoreCard r={d.result} />
-          <ItemResultList items={d.result.items} viewer="admin" />
+          <ItemResultList
+            items={d.result.items}
+            viewer="admin"
+            renderExtra={(i) =>
+              i.type === "writing" && i.value ? (
+                <GradeWritingForm attemptId={a.id} itemId={i.itemId} max={i.markMax ?? i.max} score={i.graded ? i.score : null} feedback={i.feedback} />
+              ) : null
+            }
+          />
         </>
       ) : (
         <>

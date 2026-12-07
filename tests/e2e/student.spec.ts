@@ -64,9 +64,9 @@ test("exam: autosave survives reload, review before submit, scored result, retry
   await expect(dialog).toContainText("已标记（1）：2");
   await dialog.getByRole("button", { name: "确认交卷" }).click();
 
-  // Result: 1 (Q1) + 1 (Q4) + 1 (Q5 "Eat" ≡ "eat") = 3 of 5.
+  // Result: 1 (Q1) + 1 (Q4) + 1 (Q5 "Eat" ≡ "eat") = 3. The writing task was left blank: it scores 0 out of its default 5.
   await expect(page).toHaveURL(/\/result$/);
-  await expect(page.getByText("/ 5")).toBeVisible();
+  await expect(page.getByText("/ 10")).toBeVisible();
   await expect(page.locator("p.text-4xl:visible")).toContainText("3");
   const r2 = page.locator("article:visible", { hasText: "(2)" });
   await expect(r2).toContainText("✗ 错误");

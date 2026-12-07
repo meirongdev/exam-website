@@ -49,6 +49,7 @@ async function Overview({ params }: Pick<PageProps<"/papers/[paperId]">, "params
                       {h.isRetry ? ` · ${t.retryBadge}` : ""} · {h.itemCount} 题
                     </span>
                     <span className="ml-auto font-semibold">
+                      {h.writingPending > 0 && <span className="mr-2 text-xs font-normal text-slate-500">{t.writingPendingShort}</span>}
                       {h.score}/{h.maxScore}
                     </span>
                   </Link>
