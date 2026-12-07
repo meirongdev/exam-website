@@ -136,6 +136,11 @@ async function Editor({ params, searchParams }: Pick<PageProps<"/admin/tests/[id
               </Link>
             ))}
           </nav>
+          {paper.status === "published" && (
+            <Link href={`/admin/papers/${paper.id}/results`} className="rounded-md border border-slate-300 bg-white px-3 py-1 text-sm text-slate-700 hover:bg-slate-100">
+              查看成绩
+            </Link>
+          )}
           <nav className="flex flex-wrap gap-1 text-sm">
             {paper.parts.map((p) => (
               <a key={p.id} href={`#part-${p.id}`} className="rounded px-2 py-0.5 text-slate-600 hover:bg-white">

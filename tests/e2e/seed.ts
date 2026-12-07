@@ -9,6 +9,7 @@ import { getDb } from "@/db";
 import { KET_LAYOUT } from "@/content/checks";
 import { documentCrops, renderCrop } from "@/content/crops";
 import { insertTestDocument, loadTest, setPaperStatus, type PageAsset } from "@/content/repository";
+import { saveResponse, startAttempt, submitAttempt } from "@/attempts/service";
 import { createStudent } from "@/attempts/students";
 import { TestDocument, type TestDocumentInput } from "@/schema/content";
 import { assetsDir, writeAsset } from "@/storage/assets";
@@ -138,4 +139,17 @@ await createStudent(db, { username: "e2e-student", displayName: "小明", passwo
 // Used only by the lockout test, so locking it cannot affect the other tests.
 await createStudent(db, { username: "e2e-locked", displayName: "小锁", password: "locked-pass" });
 console.log(`seeded published test ${studentTestId} and student e2e-student`);
+
+// Students for the admin results view: one has handed in an exam (3 of 5 correct), the other has done nothing.
+const studentItems = studentTest.papers[0].parts.flatMap((part) => part.items);
+const reporter = await createStudent(db, { username: "e2e-report", displayName: "小报", password: "report-pass" });
+await createStudent(db, { username: "e2e-idle", displayName: "小闲", password: "idle-pass" });
+const reportPaperId = studentTest.papers[0].id;
+const started = new Date();
+const reportAttempt = await startAttempt(db, reporter, { paperId: reportPaperId, mode: "exam" }, started);
+for (const [index, value] of [[0, "B"], [1, "A"], [3, "A"], [4, "eat"]] as const) {
+  await saveResponse(db, reporter, reportAttempt, studentItems[index].id, { value }, started);
+}
+await submitAttempt(db, reporter, reportAttempt, new Date(started.getTime() + 60_000));
+console.log("seeded e2e-report (submitted exam, 3/5) and e2e-idle");
 process.exit(0);

@@ -22,14 +22,14 @@ export const DEADLINE_GRACE_MS = 30_000;
 
 export { AttemptError };
 
-type AttemptRow = typeof attempts.$inferSelect;
+export type AttemptRow = typeof attempts.$inferSelect;
 type ResponseRow = typeof responses.$inferSelect;
 
 // ---------------------------------------------------------------------------
 // Loading
 // ---------------------------------------------------------------------------
 
-async function loadPaper(db: Db, paperId: number): Promise<{ test: TestRow; paper: PaperRow }> {
+export async function loadPaper(db: Db, paperId: number): Promise<{ test: TestRow; paper: PaperRow }> {
   const testId = await getPaperTestId(db, paperId);
   const test = testId == null ? null : await loadTest(db, testId);
   const paper = test?.papers.find((p) => p.id === paperId);
@@ -43,7 +43,7 @@ async function ownAttempt(db: Db, studentId: number, attemptId: number): Promise
   return a;
 }
 
-function itemsInScope(paper: PaperRow, itemIds: number[]): { item: ItemRow; part: PartRow }[] {
+export function itemsInScope(paper: PaperRow, itemIds: number[]): { item: ItemRow; part: PartRow }[] {
   const byId = new Map(paper.parts.flatMap((part) => part.items.map((item) => [item.id, { item, part }] as const)));
   return itemIds.map((id) => byId.get(id)).filter((x): x is { item: ItemRow; part: PartRow } => !!x);
 }
@@ -430,7 +430,7 @@ export type AttemptResult = {
   items: ResultItem[];
 };
 
-function stemOf(item: ItemRow, part: PartRow): string | null {
+export function stemOf(item: ItemRow, part: PartRow): string | null {
   const p = item.prompt;
   if (p.type === "mcq" || p.type === "mcq_image" || p.type === "matching") return p.stem;
   if (p.type === "gap_text") return p.label;
@@ -439,7 +439,7 @@ function stemOf(item: ItemRow, part: PartRow): string | null {
   return null;
 }
 
-function displayValue(item: ItemRow, part: PartRow, value: string | null): string | null {
+export function displayValue(item: ItemRow, part: PartRow, value: string | null): string | null {
   if (!value) return null;
   const p = item.prompt;
   const options =
@@ -448,9 +448,18 @@ function displayValue(item: ItemRow, part: PartRow, value: string | null): strin
   return text ? `${value}  ${text}` : value;
 }
 
+/** A student's own result. Other students' attempts are refused here; admins go through `buildAttemptResult`. */
 export async function getAttemptResult(db: Db, studentId: number, attemptId: number): Promise<AttemptResult> {
-  const a = await ownAttempt(db, studentId, attemptId);
+  return buildAttemptResult(db, await ownAttempt(db, studentId, attemptId));
+}
+
+/**
+ * Builds the result of a submitted attempt from the grading snapshots in `responses`. It does no
+ * ownership check: callers must have authorised the read (the student's own attempt, or an admin).
+ */
+export async function buildAttemptResult(db: Db, a: AttemptRow): Promise<AttemptResult> {
   if (!a.submittedAt) throw new AttemptError("尚未交卷");
+  const attemptId = a.id;
   const { test, paper } = await loadPaper(db, a.paperId);
   const rows = await db.select().from(responses).where(eq(responses.attemptId, attemptId));
 

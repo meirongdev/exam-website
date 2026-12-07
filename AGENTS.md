@@ -35,6 +35,7 @@
 - 缓存：多个学生做同一份卷子，共享进程内缓存（`src/cache/`、`src/content/cache.ts`、`src/attempts/paper-cache.ts`、`src/storage/byte-cache.ts`），浏览器侧资源用 `Cache-Control: private` + ETag。**共享缓存里只能放学生视图（经 `src/attempts/view.ts`，不含答案）**；任何修改试卷内容、状态的代码都必须调用 `invalidateContent`；资源不放边缘缓存（Cloudflare 按扩展名缓存且命中时不过鉴权），边缘只缓存 `/_next/static`。线上固定单副本，缓存是进程内的
 - 账号：管理员单账号（`ADMIN_PASSWORD`）；学生账号由管理员在 `/admin/students` 创建；会话为 `AUTH_SECRET` 签名的 cookie（`src/auth/`）
 - 作答逻辑：`src/attempts/`（开始、自动保存、练习检查、交卷、错题重做），服务端判分；发给学生的题目只能经过 `src/attempts/view.ts`（去掉答案）
+- 管理员查看学生成绩：`src/attempts/admin-results.ts`（只读，含学生答案和答案键，只能在 `requireAdmin()` 之后调用，直接读库、不进共享缓存；读请求不写库，超时未交卷的考试只显示状态、不代为判分），方案见 `docs/admin-results-plan.md`
 - 部署：homelab k3s（命名空间 `personal-services`，域名 `exam.meirong.dev`），复用集群已有基础设施（`apps-pg` + Vault 动态凭据、Garage S3、Cloudflare Tunnel + Cilium Gateway、ArgoCD）。**只通过 ArgoCD（homelab 仓库的 GitOps）部署**，不要 `kubectl apply/edit/set image`（selfHeal 会改回去）；本仓库的 `deploy/k8s/` 只是要复制进 homelab 仓库的参考清单，步骤与验证状态见 `deploy/README.md`，架构见 `docs/system-design.md` §6.1
 - 镜像由 GitHub Actions（`.github/workflows/image.yml`）原生构建 amd64 + arm64，按 digest 推送 ghcr.io 后合并成多架构 manifest；清单里的镜像必须用 `sha-<commit>@sha256:<digest>`（集群拒绝 `:latest`）
 - 镜像必须构建 `linux/amd64` + `linux/arm64` 多架构版本（集群节点混合架构）；新增原生依赖时确认两种架构都可用

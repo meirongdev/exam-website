@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { Suspense } from "react";
 import { requireAdmin } from "@/auth/admin";
+import { countSubmittedStudentsByPaper } from "@/attempts/admin-results";
 import { listTests } from "@/content/repository";
 import { getDb } from "@/db";
 
@@ -11,7 +12,9 @@ const PAPER_LABEL = { reading_writing: "Reading & Writing", listening: "Listenin
 
 async function TestList() {
   await requireAdmin();
-  const tests = await listTests(await getDb());
+  const db = await getDb();
+  const tests = await listTests(db);
+  const submitted = await countSubmittedStudentsByPaper(db);
   if (!tests.length) {
     return (
       <p className="text-slate-600">
@@ -22,8 +25,8 @@ async function TestList() {
   return (
     <ul className="divide-y divide-slate-200 rounded-lg border border-slate-200 bg-white">
       {tests.map((t) => (
-        <li key={t.id}>
-          <Link href={`/admin/tests/${t.id}`} className="flex items-center gap-4 px-4 py-3 hover:bg-slate-50">
+        <li key={t.id} className="flex items-center hover:bg-slate-50">
+          <Link href={`/admin/tests/${t.id}`} className="flex flex-1 items-center gap-4 px-4 py-3">
             <span className="font-medium">{t.title}</span>
             <span className="text-sm text-slate-500">{t.sourceFile}</span>
             <span className="ml-auto flex gap-2">
@@ -37,6 +40,13 @@ async function TestList() {
               ))}
             </span>
           </Link>
+          <span className="flex gap-3 pr-4 text-sm">
+            {t.papers.filter((p) => p.status === "published").map((p) => (
+              <Link key={p.id} href={`/admin/papers/${p.id}/results`} className="text-slate-700 underline">
+                成绩 · {PAPER_LABEL[p.kind]}（{submitted.get(p.id) ?? 0} 人已交卷）
+              </Link>
+            ))}
+          </span>
         </li>
       ))}
     </ul>
