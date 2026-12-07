@@ -62,6 +62,6 @@ jobs:
           tar -xzf "$tarball" gitleaks
           sudo mv gitleaks /usr/local/bin/gitleaks
 
-      # --redact: the Actions log of a private repository is still read by more people than the code.
+      # --redact: the Actions log of a public repository is readable by anyone, so a finding must not print the secret.
       - name: Scan the full git history
         run: gitleaks git --config .gitleaks.toml --redact --no-banner .

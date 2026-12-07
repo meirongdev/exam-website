@@ -11,14 +11,14 @@
 #
 # Pull requests build and smoke-test but push nothing.
 #
-# The repository is private because it carries the exam data, but the image does not: .dockerignore
-# keeps the data out of the build context and the Dockerfile fails the build if any of it reaches
-# the output. After the first push, either set the package ghcr.io/meirongdev/exam-website to Public
+# The repository holds no exam data (it is public), and neither does the image: .dockerignore keeps
+# the data out of the build context and the Dockerfile fails the build if any of it reaches the
+# output. After the first push, set the package ghcr.io/meirongdev/exam-website to Public
 # (Packages -> exam-website -> Package settings), as the other meirongdev images are, or give the
-# cluster an imagePullSecret. A package created from a private repository starts out private.
+# cluster an imagePullSecret: a package created by the first push starts out private.
 #
-# If arm64 runners are not available to this repository, replace `ubuntu-24.04-arm` below with a
-# self-hosted arm64 runner; do not fall back to QEMU.
+# The arm64 job runs on GitHub's hosted `ubuntu-24.04-arm` runner, which a public repository can use
+# for free. If it is ever unavailable, use a self-hosted arm64 runner; do not fall back to QEMU.
 name: image
 
 on:

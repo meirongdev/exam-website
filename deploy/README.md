@@ -67,7 +67,7 @@ Cloudflare Tunnel → Cilium Gateway → exam-website (1 副本) ──▶ apps-
 - ArgoCD 的控制面在 **oracle-k3s** 上，看同步状态用：`kubectl --context oracle-k3s -n argocd get applications personal-services gateway`（期望 `Synced` + `Healthy`），或 `https://argocd.meirong.dev`。
 - **发新版本** = 改 homelab 仓库里清单的镜像 pin（`sha-<commit>@sha256:<digest>`，只有主容器一处）→ push → 等同步。Image Updater 已退役，镜像出了新版不会自动上线。
 - **回滚** = `git revert` 那次提交并 push。数据库迁移只增不减，回滚镜像前先确认新版没有带不兼容的迁移（表结构不会随镜像回滚，见 §5）。
-- **为什么不是一个指向本仓库的 Application**：`AppProject.sourceRepos` 是白名单且不受 GitOps 管，指向应用仓库每次都要带外手工 apply；本仓库还是私有的。所以本仓库的 `deploy/k8s/` 只是参照，真相源在 homelab 仓库。
+- **为什么不是一个指向本仓库的 Application**：`AppProject.sourceRepos` 是白名单且不受 GitOps 管，指向应用仓库每次都要带外手工 apply；本仓库虽然是 public 的，白名单仍要带外手工维护。所以本仓库的 `deploy/k8s/` 只是参照，真相源在 homelab 仓库。
 - **顺序陷阱**：ArgoCD 同步前 Vault 里必须已有 `secret/homelab/exam-website`（ExternalSecret 取不到值就一直 NotReady，Pod 卡在 `CreateContainerConfigError`，Application 常驻 Degraded）。所以下面先做集群准备（第 2–4 步），最后才提交清单。`personal-services` 和 `gateway` 是两个 Application，路由可能先于 Service 落地，首次部署后要检查 `ResolvedRefs`（第 6 步）。
 
 ## 4. 部署步骤
@@ -141,6 +141,13 @@ pnpm migrate-data --verify-only         # 之后随时复核，不写任何东�
 
 **2026-12-07 的执行记录**：干跑 → `--apply` → 另一次 `--verify-only`，均通过。素材 728 个文件（102.9 MB）全部读回一致，Garage 里恰好 728 个对象；数据库 `tests 18 / papers 36 / parts 216 / items 1026 / assets 296` 逐表摘要一致，`students`、`attempts` 为 0，已发布试卷 16 份。
 
-## 6. 仓库清理
+## 6. 仓库清理与公开（2026-12-07 已完成）
 
-（见下一次提交更新：清理的范围、历史改写和公开的记录。）
+素材和数据在 homelab 里核对一致之后（§5），仓库里不再保留任何试卷数据：
+
+- **不再跟踪**：数据库快照 `.data/pglite`、页面图和裁图 `.data/assets`、`materials/*/{test,key,manifest}.json` 从索引中移除；本地副本留在磁盘上，由 `.gitignore` 忽略。pre-commit 把 `.data/` 和 `materials/`（除 README.md）一律拦截，不再有 `COMMIT_DATA` 例外；`db-counts` 只服务于快照提交，已删除。本地开发和演示改用合成数据（`pnpm demo`）。
+- **改写历史**：用 `git filter-repo --invert-paths --path .data --path-glob 'materials/*/*.json'` 把这些路径从全部提交里去掉，再 force-push。验证（改写后、推送前）：任何提交里都没有 `.data/`、`materials/*.json`、PDF、音频；从原试卷 json 里抽出的 400 条较长文本在全部提交里命中 0 个文件（对旧历史做过对照，能命中 19 个文件，所以扫描本身有效）；最大的 blob 是 `pnpm-lock.yaml`；gitleaks 扫描全部历史无发现；仓库体积 103 MiB → 0.8 MiB。
+- **公开前后的检查**：推送后从远端重新克隆，再做一遍上面的路径、文本和密钥扫描，通过才把仓库改成 public。
+- **改写前的完整历史**备份在维护者本机（含版权素材，只在本机，不上传、不入库）。线上数据稳定、也有了 `exam` 库的夜备之后即可删除。
+- **残留风险**：GitHub 上被改写覆盖的旧提交，在仓库变为 public 之后仍可能凭 SHA 访问，直到 GitHub 清理缓存。要彻底消除，需要向 GitHub Support 申请清理（说明是 force-push 后需要清除的敏感数据）。
+- **提交作者**：历史里保留原作者的姓名和邮箱（包括一个 gmail 地址），改写没有动它们。
