@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { createLlmClient, extractJson, llmConfigFromEnv, type LlmConfig } from "./llm";
+import { createLlmClient, extractJson, llmConfigFromEnv, type LlmConfig } from "./client";
 
 const config: LlmConfig = { baseUrl: "http://llm.test/v1", model: "test-vl", apiKey: "secret-key", timeoutMs: 5000, maxTokens: 123 };
 const Answer = z.object({ answer: z.string(), confident: z.boolean() });
@@ -97,6 +97,31 @@ describe("createLlmClient.parse", () => {
       { type: "text", text: "Page 1:" },
       { type: "image_url", image_url: { url: "data:image/png;base64,QUJD" } },
     ]);
+  });
+
+  it("sends reasoning_effort only when asked, and lets a call lower the token limit", async () => {
+    const f = fakeFetch(reply('{"answer":"A","confident":true}'), reply('{"answer":"A","confident":true}'));
+    await client(f).parse(Answer, "s", content);
+    await client(f).parse(Answer, "s", content, { reasoningEffort: "none", maxTokens: 800 });
+    expect(f.bodies[0]).not.toHaveProperty("reasoning_effort");
+    expect(f.bodies[0]).toMatchObject({ max_tokens: 123 });
+    expect(f.bodies[1]).toMatchObject({ reasoning_effort: "none", max_tokens: 800 });
+  });
+
+  it("uses the per-call timeout instead of the configured one", async () => {
+    const seen: (AbortSignal | null | undefined)[] = [];
+    const impl = (async (_url: string | URL | Request, init?: RequestInit) => {
+      seen.push(init?.signal);
+      return reply('{"answer":"A","confident":true}');
+    }) as unknown as typeof fetch;
+    const spy = vi.spyOn(AbortSignal, "timeout");
+    await createLlmClient(config, { fetch: impl }).parse(Answer, "s", content, { timeoutMs: 90 });
+    expect(spy).toHaveBeenCalledWith(90);
+    spy.mockRestore();
+  });
+
+  it("exposes the model name", () => {
+    expect(createLlmClient(config).model).toBe("test-vl");
   });
 
   it("omits the Authorization header when no key is configured", async () => {

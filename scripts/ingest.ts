@@ -19,7 +19,7 @@ import { checkPaper } from "@/content/checks";
 import { documentCrops, renderCrop } from "@/content/crops";
 import { insertTestDocument, TestExistsError, testSlugExists, type PageAsset } from "@/content/repository";
 import { extractTest } from "@/ingest/extract";
-import { createLlmClientFromEnv } from "@/ingest/llm";
+import { createLlmClientFromEnv } from "@/llm/client";
 import { renderPdf } from "@/ingest/render";
 import { TestDocument } from "@/schema/content";
 import { removeAssetDir, writeAsset } from "@/storage/assets";

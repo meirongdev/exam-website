@@ -1,4 +1,6 @@
 import { and, desc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import { aiMarkingEnabled } from "@/ai-marking/config";
+import { enqueueDrafts } from "@/ai-marking/queue";
 import type { Db } from "@/db";
 import { attempts, papers, responses, tests } from "@/db/schema";
 import { answerBlockers } from "@/content/checks";
@@ -410,6 +412,7 @@ export async function submitAttempt(db: Db, studentId: number, attemptId: number
   const { paper } = await loadPaper(db, a.paperId);
   const rows = await db.select().from(responses).where(eq(responses.attemptId, attemptId));
   const results: ScoredItem[] = [];
+  const toDraft: number[] = [];
   for (const { item, part } of itemsInScope(paper, a.itemIds)) {
     const r = rows.find((x) => x.itemId === item.id);
     const result = gradeItem(item, r?.value);
@@ -417,6 +420,7 @@ export async function submitAttempt(db: Db, studentId: number, attemptId: number
     // Nothing to mark in a blank writing answer: it scores 0 now and never waits in the admin's queue.
     const blankWriting = item.prompt.type === "writing" && isBlank(r?.value);
     if (blankWriting) Object.assign(snap, { score: 0, maxScore: writingMax(item), gradedAt: now });
+    if (item.prompt.type === "writing" && !blankWriting) toDraft.push(item.id);
     results.push({ status: result.status, score: snap.score ?? 0, max: snap.maxScore ?? 0, graded: blankWriting });
     await upsertResponse(db, attemptId, item.id, snap, now);
   }
@@ -424,6 +428,15 @@ export async function submitAttempt(db: Db, studentId: number, attemptId: number
   // An exam submitted late (auto-submit on load) is stamped at its deadline.
   const submittedAt = a.deadlineAt && now > a.deadlineAt ? a.deadlineAt : now;
   await db.update(attempts).set({ submittedAt, score: summary.score, maxScore: summary.max }).where(eq(attempts.id, attemptId));
+  // The AI's draft marks are the admin's convenience: queuing them must never fail a submit. A draft that
+  // did not get queued can be asked for from the admin page.
+  if (toDraft.length > 0 && aiMarkingEnabled()) {
+    try {
+      await enqueueDrafts(db, attemptId, toDraft, now);
+    } catch (e) {
+      console.error("[ai-marking] could not queue drafts for attempt", attemptId, e);
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------

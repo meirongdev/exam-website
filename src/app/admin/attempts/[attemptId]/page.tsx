@@ -3,10 +3,14 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { io } from "next/cache";
 import { Suspense } from "react";
+import { aiMarkingEnabled } from "@/ai-marking/config";
+import { draftsOfAttempt } from "@/ai-marking/queue";
+import { draftView } from "@/ai-marking/view";
 import { requireAdmin } from "@/auth/admin";
 import { getAttemptDetail, type AttemptBrief } from "@/attempts/admin-results";
 import { AttemptError } from "@/attempts/service";
 import { getDb } from "@/db";
+import { AutoRefresh } from "@/features/admin/AutoRefresh";
 import { GradeWritingForm } from "@/features/admin/GradeWritingForm";
 import { ItemResultList, ScoreCard } from "@/features/results/AttemptResultView";
 import { adminResultsCopy as c, elapsedMinutes } from "@/features/results/format";
@@ -25,13 +29,18 @@ async function Detail({ params }: Pick<PageProps<"/admin/attempts/[attemptId]">,
   const id = Number((await params).attemptId);
   if (!Number.isInteger(id)) notFound();
   await io(); // whether an exam has expired reads the clock
+  const db = await getDb();
   let d;
   try {
-    d = await getAttemptDetail(await getDb(), id, new Date());
+    d = await getAttemptDetail(db, id, new Date());
   } catch (e) {
     if (e instanceof AttemptError) notFound();
     throw e;
   }
+  // The AI's drafts: admin-only, never part of what `getAttemptDetail` (or any student page) returns.
+  const aiEnabled = aiMarkingEnabled();
+  const drafts = d.result ? await draftsOfAttempt(db, id) : new Map();
+  const working = [...drafts.values()].some((x) => x.status === "pending" || x.status === "running");
   const a = d.attempt;
   const minutes = a.mode === "exam" ? elapsedMinutes(a.startedAt, a.submittedAt) : null;
   return (
@@ -53,6 +62,7 @@ async function Detail({ params }: Pick<PageProps<"/admin/attempts/[attemptId]">,
         </p>
       </header>
 
+      {working && <AutoRefresh />}
       {d.result ? (
         <>
           <ScoreCard r={d.result} />
@@ -61,7 +71,15 @@ async function Detail({ params }: Pick<PageProps<"/admin/attempts/[attemptId]">,
             viewer="admin"
             renderExtra={(i) =>
               i.type === "writing" && i.value ? (
-                <GradeWritingForm attemptId={a.id} itemId={i.itemId} max={i.markMax ?? i.max} score={i.graded ? i.score : null} feedback={i.feedback} />
+                <GradeWritingForm
+                  attemptId={a.id}
+                  itemId={i.itemId}
+                  max={i.markMax ?? i.max}
+                  score={i.graded ? i.score : null}
+                  feedback={i.feedback}
+                  aiEnabled={aiEnabled}
+                  draft={drafts.has(i.itemId) ? draftView(drafts.get(i.itemId)!, formatDateTime) : null}
+                />
               ) : null
             }
           />

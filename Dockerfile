@@ -35,9 +35,17 @@ RUN pnpm build
 # Guard: nothing copyrighted or secret may be in what we ship.
 RUN set -eu; \
     bad="$(find .next/standalone \( -name '.data' -o -name 'materials' -o -name '.env' -o -name '.env.*' -o -name '*.pdf' -o -name '*.mp3' -o -name '*.m4a' -o -name 'pglite' \) -not -path '*/node_modules/*' | head -5)"; \
-    if [ -n "$bad" ]; then echo "refusing to build: exam data or secrets in the standalone output:"; echo "$bad"; exit 1; fi; \
-    src="$(find .next/standalone -maxdepth 1 \( -name src -o -name scripts -o -name docs -o -name tests -o -name '*.md' \) | head -5)"; \
-    if [ -n "$src" ]; then echo "refusing to build: source files in the standalone output (see outputFileTracingExcludes):"; echo "$src"; exit 1; fi
+    if [ -n "$bad" ]; then echo "refusing to build: exam data or secrets in the standalone output:"; echo "$bad"; exit 1; fi
+# Keep only what the server runs. The trace of instrumentation.ts (the AI-marking worker) is not
+# subject to outputFileTracingExcludes (checked 2026-12-08: it lists the whole project), so source,
+# docs and tooling land in the standalone output; an allowlist drops them, and anything new the
+# tracer sweeps in, rather than listing what to remove.
+RUN set -eu; \
+    cd .next/standalone; \
+    for f in $(ls -A); do \
+      case "$f" in .next|node_modules|package.json|server.js|drizzle) ;; *) rm -rf "./$f" ;; esac; \
+    done; \
+    test -f server.js
 
 FROM node:${NODE_VERSION}-bookworm-slim AS runtime
 ENV NODE_ENV=production \

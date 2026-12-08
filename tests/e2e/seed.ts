@@ -11,6 +11,7 @@ import { documentCrops, renderCrop } from "@/content/crops";
 import { insertTestDocument, loadTest, setPaperStatus, type PageAsset } from "@/content/repository";
 import { saveResponse, startAttempt, submitAttempt } from "@/attempts/service";
 import { createStudent } from "@/attempts/students";
+import { writingAiDrafts } from "@/db/schema";
 import { TestDocument, type TestDocumentInput } from "@/schema/content";
 import { assetsDir, writeAsset } from "@/storage/assets";
 
@@ -163,4 +164,26 @@ await saveResponse(db, marked, markAttempt, studentItems[0].id, { value: "B" }, 
 await saveResponse(db, marked, markAttempt, writingItem.id, { value: "Hi Tom, I like your new bike. Can I ride it?" }, started);
 await submitAttempt(db, marked, markAttempt, new Date(started.getTime() + 60_000));
 console.log("seeded e2e-mark (submitted exam, 1/5, writing waiting to be marked)");
+
+// Only the AI-draft test touches this one: a writing answer waiting to be marked, and a finished AI draft for it
+// (AI marking itself is off in the e2e run: no LLM is configured, so the draft is put in by hand).
+const drafted = await createStudent(db, { username: "e2e-draft", displayName: "小稿", password: "draft-pass" });
+const draftAttempt = await startAttempt(db, drafted, { paperId: reportPaperId, mode: "exam" }, started);
+await saveResponse(db, drafted, draftAttempt, writingItem.id, { value: "Hi Ann, I goes to the park on Sunday. Come with me!" }, started);
+await submitAttempt(db, drafted, draftAttempt, new Date(started.getTime() + 60_000));
+const seededDraft = {
+  attemptId: draftAttempt,
+  itemId: writingItem.id,
+  status: "done" as const,
+  score: 4,
+  maxScore: 5,
+  feedback: "整体写得不错，邀请很清楚。注意第一句的动词要用 go。",
+  details: { coveredPoints: ["where", "when"], errors: [{ text: "I goes", fix: "I go" }] },
+  model: "seed-model",
+  promptVersion: "seed",
+  finishedAt: new Date(),
+};
+// If an LLM is configured in the shell, the submit above already queued a draft: replace it.
+await db.insert(writingAiDrafts).values(seededDraft).onConflictDoUpdate({ target: [writingAiDrafts.attemptId, writingAiDrafts.itemId], set: seededDraft });
+console.log("seeded e2e-draft (submitted exam, writing waiting to be marked, with an AI draft)");
 process.exit(0);

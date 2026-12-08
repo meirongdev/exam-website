@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from "react";
+import { countWords } from "@/grading/words";
 import type { AttemptState, CheckResult } from "@/attempts/service";
 import type { StudentItem, StudentPart } from "@/attempts/view";
 import { AssetImage, assetUrl } from "@/components/AssetImage";
@@ -14,10 +15,6 @@ const INLINE_TYPES = new Set(["cloze_select", "cloze_text", "gap_text"]);
 const TEXT_DEBOUNCE_MS = 700;
 /** Error text the server uses for unexpected failures (worth retrying). */
 const TRANSIENT = "出错了，请稍后再试";
-
-function wordCount(s: string): number {
-  return s.trim() ? s.trim().split(/\s+/).length : 0;
-}
 
 function formatClock(ms: number): string {
   const total = Math.max(0, Math.ceil(ms / 1000));
@@ -487,7 +484,7 @@ export function Player({ state, serverNow }: { state: AttemptState; serverNow: n
               value={value}
               onChange={(e) => setValue(item.id, e.target.value, false)}
             />
-            <p className={`text-sm ${wordCount(value) >= prompt.minWords ? "text-emerald-700" : "text-slate-500"}`}>{t.words(wordCount(value), prompt.minWords)}</p>
+            <p className={`text-sm ${countWords(value) >= prompt.minWords ? "text-emerald-700" : "text-slate-500"}`}>{t.words(countWords(value), prompt.minWords)}</p>
           </div>
         )}
 

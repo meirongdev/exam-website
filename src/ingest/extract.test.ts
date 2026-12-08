@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { DraftPart, extractKeySheet, extractTest, mapParts, PartMap, SuggestedAnswers } from "./extract";
 import { KeySheet } from "./key";
-import type { LlmClient, LlmPart } from "./llm";
+import type { LlmClient, LlmPart } from "@/llm/client";
 import type { RenderedPage } from "./render";
 import { TestDocument } from "@/schema/content";
 
@@ -15,6 +15,7 @@ function fakeModel(replies: Map<z.ZodType, unknown>) {
   const calls: Call[] = [];
   const client: LlmClient = {
     description: "fake @ test",
+    model: "fake",
     async parse(schema, system, content) {
       calls.push({ schema, system, content });
       if (!replies.has(schema)) throw new Error("unexpected schema");

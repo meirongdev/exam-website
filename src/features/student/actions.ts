@@ -1,7 +1,9 @@
 "use server";
 
+import { after } from "next/server";
 import { redirect } from "next/navigation";
 import { z } from "zod";
+import { kickAiMarking } from "@/ai-marking/runtime";
 import { endStudentSession, requireStudent, startStudentSession } from "@/auth/student";
 import {
   AttemptError,
@@ -85,6 +87,9 @@ export async function submitAttemptAction(attemptId: number): Promise<Result> {
   } catch (e) {
     return fail(e);
   }
+  // Wakes the AI-marking worker (a no-op unless it is configured). Best effort: the queue is in the
+  // database and the worker polls it anyway, so nothing is lost if this does not run.
+  after(() => kickAiMarking());
   redirect(`/attempts/${attemptId}/result`);
 }
 

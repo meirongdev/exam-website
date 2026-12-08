@@ -36,6 +36,13 @@
       "when": 1796650009920,
       "tag": "0004_writing_grading",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1796731205870,
+      "tag": "0005_writing_ai_drafts",
+      "breakpoints": true
     }
   ]
 }

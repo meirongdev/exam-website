@@ -1,9 +1,8 @@
-import fs from "node:fs";
-import path from "node:path";
 import { z } from "zod";
+import { JSON_OUTPUT_INSTRUCTION } from "./json-output";
 
 /**
- * The only place the ingest pipeline talks to a model. It speaks the
+ * The only place the app talks to a model (the ingest pipeline and the writing pre-marking). It speaks the
  * OpenAI-compatible Chat Completions protocol, which self-hosted servers
  * (vLLM, llama.cpp, LM Studio, Ollama, LiteLLM …) all provide, so no vendor SDK
  * is needed and the endpoint and model come from the environment:
@@ -21,10 +20,20 @@ import { z } from "zod";
 
 export type LlmPart = { type: "text"; text: string } | { type: "image"; mediaType: "image/png"; base64: string };
 
+/** Per-call overrides of the configured limits, and the reasoning setting some servers accept. */
+export interface LlmCallOptions {
+  /** Sent as `reasoning_effort`. "none" switches thinking off on servers that support it. */
+  reasoningEffort?: "none" | "low" | "medium" | "high";
+  timeoutMs?: number;
+  maxTokens?: number;
+}
+
 export interface LlmClient {
   /** Human-readable "model @ host", for progress output. */
   readonly description: string;
-  parse<T extends z.ZodType>(schema: T, system: string, content: LlmPart[]): Promise<z.infer<T>>;
+  /** The model name, as configured. */
+  readonly model: string;
+  parse<T extends z.ZodType>(schema: T, system: string, content: LlmPart[], options?: LlmCallOptions): Promise<z.infer<T>>;
 }
 
 export interface LlmConfig {
@@ -91,8 +100,7 @@ function jsonSchemaOf(schema: z.ZodType): Record<string, unknown> {
 }
 
 function jsonOutputInstruction(schema: z.ZodType): string {
-  const template = fs.readFileSync(path.join(process.cwd(), "src", "ingest", "prompts", "json-output.md"), "utf8");
-  return template.replace("{{schema}}", JSON.stringify(jsonSchemaOf(schema)));
+  return JSON_OUTPUT_INSTRUCTION.replace("{{schema}}", JSON.stringify(jsonSchemaOf(schema)));
 }
 
 // ---------------------------------------------------------------------------
@@ -120,14 +128,15 @@ export function createLlmClient(config: LlmConfig, deps: Deps = {}): LlmClient {
   // Gateways sometimes echo a rejected key in their error body; never let it reach logs.
   const redact = (text: string) => (config.apiKey ? text.split(config.apiKey).join("[redacted]") : text);
 
-  async function complete(messages: ChatMessage[], schema: z.ZodType): Promise<string> {
+  async function complete(messages: ChatMessage[], schema: z.ZodType, options: LlmCallOptions): Promise<string> {
     for (let attempt = 1; ; attempt++) {
       const body: Record<string, unknown> = {
         model: config.model,
         temperature: 0,
-        max_tokens: config.maxTokens,
+        max_tokens: options.maxTokens ?? config.maxTokens,
         messages,
       };
+      if (options.reasoningEffort) body.reasoning_effort = options.reasoningEffort;
       if (sendResponseFormat) {
         body.response_format = { type: "json_schema", json_schema: { name: "result", schema: jsonSchemaOf(schema) } };
       }
@@ -138,7 +147,7 @@ export function createLlmClient(config: LlmConfig, deps: Deps = {}): LlmClient {
           method: "POST",
           headers: { "content-type": "application/json", ...(config.apiKey ? { authorization: `Bearer ${config.apiKey}` } : {}) },
           body: JSON.stringify(body),
-          signal: AbortSignal.timeout(config.timeoutMs),
+          signal: AbortSignal.timeout(options.timeoutMs ?? config.timeoutMs),
         });
       } catch (e) {
         if (attempt < REQUEST_ATTEMPTS) {
@@ -176,8 +185,9 @@ export function createLlmClient(config: LlmConfig, deps: Deps = {}): LlmClient {
 
   return {
     description: `${config.model} @ ${new URL(config.baseUrl).host}`,
+    model: config.model,
 
-    async parse<T extends z.ZodType>(schema: T, system: string, content: LlmPart[]): Promise<z.infer<T>> {
+    async parse<T extends z.ZodType>(schema: T, system: string, content: LlmPart[], options: LlmCallOptions = {}): Promise<z.infer<T>> {
       const messages: ChatMessage[] = [
         { role: "system", content: `${system}\n\n${jsonOutputInstruction(schema)}` },
         {
@@ -192,7 +202,7 @@ export function createLlmClient(config: LlmConfig, deps: Deps = {}): LlmClient {
 
       let problem = "";
       for (let attempt = 1; attempt <= REPAIR_ATTEMPTS; attempt++) {
-        const reply = await complete(messages, schema);
+        const reply = await complete(messages, schema, options);
         let issues: string;
         try {
           const parsed = schema.safeParse(extractJson(reply));

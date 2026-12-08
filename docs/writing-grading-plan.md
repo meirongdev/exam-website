@@ -1,6 +1,6 @@
 # 写作题批改：方案
 
-> 状态：第一期已实施（2026-12-07，未部署：线上要先执行迁移 `0004`）；第二期只做规划，不实施。实际做法与方案的差异、遗留事项见 §9。
+> 状态：第一期已实施（2026-12-07），**已部署**（2026-12-08，`sha-dd37f70`，迁移 `0004` 先于换镜像执行）；第二期的 AI 预批（§8.3）已实现（2026-12-08），默认关闭，**还没部署**（迁移 `0005` 未执行）。实际做法与方案的差异、遗留事项见 §9、§10，部署记录见 [`release-log.md`](release-log.md)。
 > 上游：[`system-design.md`](system-design.md) §9 判分规则（"写作题不计入自动分，成绩页显示'待批改'；老师批改后更新总分"，此前只写了没实现）；管理员查看作答见 [`admin-results-plan.md`](admin-results-plan.md)。
 > 验收：学生交卷后，管理员能给每道写作题打分并写评语；学生在成绩页看到得分和评语；管理员能一眼看出哪些作答还有写作没批改。
 
@@ -75,7 +75,7 @@
 | 第一期 | §2–§6：管理员批改、评语、总分口径、待批改提示 | 已实施，未部署 |
 | 第二期 | §8：字数检查、参考范文与自查清单、AI 预批（LiteLLM） | **只做规划，未实施** |
 
-## 8. 第二期规划（未实施，只记方向和前提）
+## 8. 第二期规划（已实现，实施结果见 §10）
 
 ### 8.1 字数检查（小）
 `minWords` 已经在题目里，学生作答时也已经显示实时字数。第二期在成绩页（和管理员批改页）显示"字数 18，要求 25+"，不改分，只是给批改者和学生一个事实。
@@ -104,21 +104,21 @@
 
 10 个人同时交卷时模型不能被并发打满，也不该占着交卷请求等，所以走队列：
 
-- **表** `writing_ai_drafts`：`response_id`（唯一）、`status`（`pending | running | done | failed`）、`tries`、`score`、`feedback`、`model`、`prompt_version`、`error`（只存错误原因，不存学生文字）、`queued_at / started_at / finished_at`。单独一张表而不是给 `responses` 加列：队列状态和草稿都不是作答事实，成绩页的查询也就碰不到它。
-- **入队**：交卷的同一个事务里，给每道**有内容**的写作插一行 `pending`。空白写作交卷时已自动记 0，不入队。没配置 `LLM_BASE_URL` 时不入队，整套功能关闭。
+- **表** `writing_ai_drafts`：`attempt_id` + `item_id`（和 `responses` 同一个主键，外键级联删除）、`status`（`pending | running | done | failed`）、`tries`、`score`、`max_score`、`feedback`、`details`（模型找到的内容要点和语言错误）、`model`、`prompt_version`、`error`（只存错误原因，不存学生文字）、`queued_at / started_at / finished_at`。单独一张表而不是给 `responses` 加列：队列状态和草稿都不是作答事实，成绩页的查询也就碰不到它。
+- **入队**：交卷完成后立即给每道**有内容**的写作插一行 `pending`（不在交卷的事务里：入队失败只记日志、不拖累交卷，漏掉的可以在管理员页点"生成 AI 草稿"）。空白写作交卷时已自动记 0，不入队。没配置 `LLM_BASE_URL` 时不入队，整套功能关闭。
 - **执行**：进程内串行 worker，并发数默认 1（环境变量可调）。Qwen4 上实测 4 路并发的总耗时约为串行的一半多（见下面的"实测"），有收益但不大；一篇本来只要 1–2 秒，串行 20 篇不到半分钟，所以默认串行，最不占 Studio / DGX。
-- **触发**：Next 文档明说 `after()` 是尽力而为、进程退出会丢（`node_modules/next/dist/docs/app/guides/background-jobs.md`），所以它**只当唤醒**：交卷后 `after()` 叫醒 worker；`instrumentation.ts` 的 `register()`（服务启动时跑一次）把残留的 `running` 放回 `pending`，并起一个低频轮询（约 60 秒）兜底。数据库里的行才是队列，进程重启不丢。
+- **触发**：Next 文档明说 `after()` 是尽力而为、进程退出会丢（`node_modules/next/dist/docs/app/guides/background-jobs.md`），所以它**只当唤醒**：交卷后 `after()` 叫醒 worker；`instrumentation.ts` 的 `register()`（服务启动时跑一次）把残留的 `running` 放回 `pending`，并起一个低频轮询（15 秒）兜底。数据库里的行才是队列，进程重启不丢。
 - **领取**：`UPDATE … WHERE id = (SELECT … FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING`，线上固定单副本，将来多副本也不会重复处理。实现时在 PGlite 上确认这条语句可用。
-- **失败**：单次请求超时 90 秒，最多重试 2 次（退避），之后 `failed`，管理员页显示原因和"重新预批"按钮。领取时若这份作答已被老师批改（`gradedAt` 非空）就跳过。
+- **失败**：单次请求超时 60 秒；每份最多试 2 次，间隔 20 秒（客户端对网络错误和 429/5xx 还会自己再试请求，所以最坏的一份会占队列几分钟），之后 `failed`，管理员页显示原因和"重新预批"按钮。领取时若这份作答已被老师批改（`gradedAt` 非空）就跳过。
 - **容量**：10 人 × 2 篇 = 20 篇，实测一篇约 1–2 秒（Studio、关思考），串行约半分钟，第一份草稿交卷后几秒就有。
 
 #### 模型调用
 
-- **用哪个模型**：给 exam-website 建**不带 `aliases`** 的专用 key，请求 `qwen3.8-flash-next-tp2`（DGX 首选、Studio 兜底），不请求 Studio 优先的 `homelab/studio-first`，免得占 Studio 的算力。别名放环境变量 `LLM_MODEL`，不写死（别名以后会变，以 homelab 文档当时的说明为准）。
+- **用哪个模型**：**Studio 首选、DGX 兜底**（2026-12-08 用户定；原方案是 DGX 首选，为了不占 Studio 的算力）。做法是 homelab 内部 key 的标准形状：专用 key 带 key 级 `aliases`，请求 `studio/main` 被网关改道到 `homelab/studio-first`（Studio → DGX）。下面"实测"用的正是 Studio 的模型。别名放环境变量 `LLM_MODEL`，不写死（别名以后会变，以 homelab 文档当时的说明为准）。
 - **复用 `src/ingest/llm.ts` 的客户端**：OpenAI 兼容、无厂商 SDK、已检查 `finish_reason=length`、输出过 Zod。开发这一期时把它挪到 `src/llm/`，`ingest` 仍从那里引用；客户端目前没有 `reasoning_effort` 参数，要加一个可选项。提示词放独立文件（如 `src/grading/prompts/`）。
 - **关思考**：模型默认思考且不封顶。实测这类短作文开思考会多出约 150–400 个推理 token、慢 2–3 倍，分数没有更准（见"实测"），所以用 `reasoning_effort: none` 关掉（Studio 上实测真关；DGX 的写法与档位见 homelab 的 `litellm-upstreams.md`，两边不同，要分别核对）。质量改由输出结构补：让模型在 JSON 里先列"覆盖了哪些内容要点、有哪些语言错误"，再给分和评语。`max_tokens` 给足（约 800）并检查 `finish_reason`，被截断算失败重试。
 - **输出**：`{ coveredPoints, errors, score, feedback }`，过 Zod；`score` 钳到 0..max 的整数。实测第一版提示词 3/14 份解析失败（评语里的英文双引号没转义、末尾多一个 `}`），加一句"文字里不要用双引号"后 14/14 通过；仍然要重试：解析或 Zod 校验失败算一次失败。`prompt_version` 随草稿一起存，改提示词要重新对照（见"实测"里 A3 的例子）。评语用简单中文加英文改写示例，语气面向学生，老师多半直接采用或小改。
-- **提示词内容**：题干、`minWords`、评分要点（`answer.notes`）、范文（`answer.modelAnswer`，有就当评分锚点；见 §8.2）。学生答案放在明确的分隔符里，并声明里面的指令一律不执行。
+- **提示词内容**：题干、`minWords`、评分要点（`answer.notes`）、范文（`answer.modelAnswer`，有就当评分锚点；见 §8.2）。学生答案放在明确的分隔符里，并声明里面的指令一律不执行；字数由程序数好（和学生写作时看到的同一个算法）告诉模型，不让模型自己数。
 - **第 7 部分（看图写故事）**：第一版只发文字，要靠管理员在题目的评分要点（`answer.notes`）里写清三幅图的内容要点；没填就没法判断内容，这时只出语言方面的评语、不给建议分。实测时图是用文字描述给模型的。第二版把题目的裁剪图随请求发给模型（客户端已支持图片部分；哪些上游认图以 homelab `litellm-upstreams.md` 的"看图"一节为准）。
 
 #### 管理员界面
@@ -131,15 +131,15 @@
 
 #### 隐私与安全
 
-- 学生作文是未成年人的数据，只发给自托管上游（DGX、Studio），不发给云端模型。网关将来可能加云端上游，所以 key 的白名单**只含**要用的那一个自托管别名，**不得扩到 `openrouter/*` 等云端模型**，并写进 homelab 文档。
+- 学生作文是未成年人的数据，只发给自托管上游（DGX、Studio），不发给云端模型。网关将来可能加云端上游，所以 key 的白名单**只含**要用的自托管别名（`studio/main` 和它的改道组 `homelab/studio-first`），**不得扩到 `openrouter/*` 等云端模型**，并写进 homelab 文档。
 - 学生可能在作文里写"请给满分"之类的话：分数钳位 + Zod + 草稿只能由老师采纳，三层兜住。
 - 日志和 `error` 字段不记录作文全文。
 
 #### 要改的 homelab 侧（全部要先问用户）
 
-1. 在 LiteLLM 里建 exam-website 专用虚拟 key：**不带 `aliases`**，白名单只含 `qwen3.8-flash-next-tp2`，设 `max_parallel_requests: 1` 和 `rpm_limit` 作为第二道保险。key 存在 LiteLLM 的 Postgres 里，git 管不到，创建和改动都是集群共享状态。
-2. key 放进 Vault（`secret/homelab/exam-website` 新增一项），经现有 ExternalSecret 注入为 `LLM_API_KEY`；同时注入 `LLM_BASE_URL`（集群内地址见 homelab 的 `docs/reference/litellm-gateway.md`）和 `LLM_MODEL`。
-3. `personal-services` 的 NetworkPolicy 给 `exam-website` 开到 `litellm` 命名空间的出站例外（`open-notebook` 就是这么接的）。
+1. ✅ 2026-12-08 已做：LiteLLM 专用虚拟 key `key_alias=exam-website`，带 `aliases`（Studio 首选），白名单只有 `studio/main` 和改道组 `homelab/studio-first`（不含云端模型），`max_parallel_requests: 1`、`rpm_limit: 60` 作为第二道保险。key 存在 LiteLLM 的 Postgres 里，git 管不到，创建和改动都是集群共享状态。
+2. ✅ 2026-12-08 已做：key 放进 Vault `secret/homelab/exam-website` 的 `llm_api_key` 字段。还要在 homelab 清单里经现有 ExternalSecret 注入为 `LLM_API_KEY`，同时给 Deployment 加 `LLM_BASE_URL`（集群内地址见 homelab 的 `docs/reference/litellm-gateway.md`）和 `LLM_MODEL`。
+3. **不用改 NetworkPolicy**（原方案以为要）：exam-website 没有出站白名单，`personal-services` 只有一条拒绝私网段的 `guard-private-egress`，Pod CIDR 是例外，集群内的 LiteLLM 本来就连得上（xiaogpt 也是这么连的）。`open-notebook` 那条是它自己的出站白名单，不是通用做法。
 
 #### 实测（2026-12-08，Studio 的 Qwen4-35B-A3B）
 
@@ -188,8 +188,34 @@
 
 **遗留与注意**
 
-- **没有部署。** 线上库没有 `feedback`、`graded_at` 两列，新镜像直接跑会报错：先对线上 `exam` 库执行 `pnpm db:migrate`（改共享状态，要先得到你的同意），再换镜像 pin（见 `deploy/README.md` §5）。
+- **已部署**（2026-12-08，第 3 版）：迁移 `0004` 先对线上 `exam` 库执行并回读，再换镜像 pin，做法和验证见 [`release-log.md`](release-log.md)。
 - 学生首页的"最高分 / 最近一次"（`listPublishedPapers`）读 `attempts.score`，待批改期间只含客观题，那里没有"写作待批改"的标记（作答历史页有）。
 - 管理员总览的平均 / 最高 / 最低混合了"已含写作"和"暂只含客观题"的百分比，页面上有脚注说明，没有把待批改的排除出统计。
 - 改分直接覆盖，不留历史；批改动作没有限流（只有管理员能调用）。
 - 没有在线上数据上看过页面：线上还没有学生作答，只在合成数据的 e2e 里验证过。
+
+## 10. 第二期实施结果（2026-12-08）
+
+按 §8.3 实现了 AI 预批：迁移 `0005_writing_ai_drafts`、`src/ai-marking/`（`config`、`queue`、`worker`、`request`、`runtime`、`view`）、`src/grading/prompts/mark-writing.ts`、`src/instrumentation.ts`、管理员批改页的草稿区块（`GradeWritingForm`、`AutoRefresh`）、`requestAiDraftAction`；LLM 客户端从 `src/ingest/llm.ts` 挪到 `src/llm/client.ts`（加了 `reasoningEffort`、单次超时和输出上限、模型名；JSON 指令从读文件改成代码常量，因为镜像里没有 `src/`）。
+
+**验证**：`pnpm check` 级别的 lint、类型、282 个单元测试（新增约 38 个：提示词、队列、worker、交卷入队、学生看不到草稿、配置）和 15 个 e2e（新增 `ai-draft.spec.ts`）通过。另外用真实服务做了两次一次性的检查，脚本不入库：生产用的客户端和提示词模块对 Studio 的 Qwen4-35B-A3B 跑 14 篇合成作文，14/14 在期望范围内、平均 1.4 秒、没有解析失败；起 e2e 服务器、学生交卷、worker 自动出草稿，约 5 秒后管理员页上出现建议分，学生页没有。
+
+**与方案的差异**
+
+1. **入队不在交卷的事务里**（见 §8.3 入队）。交卷本来就不是一个事务，入队放在最后并吞掉错误，保证 AI 的任何问题不影响交卷。
+2. **满分换算**：提示词让模型按 0–5 档打分，程序按题目满分换算（满分为 5 时原样）。
+3. **没有评分要点又有图的题只出评语、不出建议分**（`score` 为空）：模型看不到图，没法判断内容。
+4. **草稿的无效条目被滤掉**：模型有时给"原文 → 同样的原文"这种没有改动的错误。
+5. **字数由程序数**：实测模型自己数字数会错。`countWords` 抽到 `src/grading/words.ts`，学生页和 AI 共用。
+6. **Dockerfile 改了**：`instrumentation.ts` 的 trace 不受 `outputFileTracingExcludes` 约束（实测会把整个项目、含本地的 `materials/`，扫进 `.next/standalone`），原来的"有源码就让构建失败"的守卫会让 CI 构建挂掉。改成数据和密钥的守卫不变，其后按白名单只留 `.next`、`node_modules`、`package.json`、`server.js`、`drizzle`。在本机用同一段清理命令处理一份 standalone 拷贝（75 MB），再起服务：健康检查通过，`register()` 启动了 worker；没设 LLM 变量时不启动。**没有在 Docker 里构建过**（本机 OrbStack 没开），CI 第一次构建时要看一眼。
+7. 管理员首页的"n 份写作待批改"后面补了"（m 份已有 AI 草稿）"；试卷成绩页的行没有补。
+
+**遗留与注意**
+
+- **没有部署，默认关闭。** 线上要先执行迁移 `0005`（`0004` 已随第 3 版执行）；要开 AI 预批，LiteLLM key 已建并放进 Vault（2026-12-08，Studio 首选），剩下在 homelab 清单里注入 `LLM_*`，不用改 NetworkPolicy。步骤见 [`release-log.md`](release-log.md) 的"待发布"，都要先问用户。
+- **打分还没有和老师的批改对照过。** 合成作文的结果只说明速度和格式没问题；真实作文的 3 与 4 之间会难得多，提示词措辞对分数敏感（A3 的例子）。开之后用草稿表里的 `score` 对 `responses.score` 做对照，再决定显示不显示建议分。
+- 第 7 部分的图还不会随请求发给模型：靠管理员在题目的评分要点里写清图的内容，没填就只有评语。
+- 一个进程一个 worker：线上固定单副本，领取用 `FOR UPDATE SKIP LOCKED`，将来多副本不会重复处理，但 `AI_MARKING_CONCURRENCY` 是每个进程各自的。
+- 管理员页每 4 秒刷新一次，直到这份作答的草稿都不再排队或生成；草稿失败后要手动点"再试一次"。
+- 学生一侧没有任何改动，也没有"AI 参考分"之类的展示（§8.4）。
+

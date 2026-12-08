@@ -3,6 +3,9 @@
 import { refresh } from "next/cache";
 import { redirect } from "next/navigation";
 import { z } from "zod";
+import { aiMarkingEnabled } from "@/ai-marking/config";
+import { requestDraft } from "@/ai-marking/request";
+import { kickAiMarking } from "@/ai-marking/runtime";
 import { checkPassword, endSession, requireAdmin, startSession } from "@/auth/admin";
 import { publishBlockers } from "@/content/checks";
 import { cropAssetPath, promptCrops, renderCrop } from "@/content/crops";
@@ -210,6 +213,22 @@ export async function gradeWritingAction(attemptId: number, itemId: number, inpu
   } catch (e) {
     if (e instanceof AttemptError) return { ok: false, error: e.message };
     if (e instanceof z.ZodError) return { ok: false, error: e.issues.map((i) => i.message).join("；") };
+    return { ok: false, error: errorMessage(e) };
+  }
+}
+
+/** Queues (or re-queues) the AI draft for one writing answer. Only ever a draft: the teacher's mark is what counts. */
+export async function requestAiDraftAction(attemptId: number, itemId: number): Promise<ActionResult> {
+  await requireAdmin();
+  try {
+    if (!aiMarkingEnabled()) return { ok: false, error: "AI 预批没有启用" };
+    const ids = z.object({ attemptId: z.number().int(), itemId: z.number().int() }).parse({ attemptId, itemId });
+    await requestDraft(await getDb(), ids, new Date());
+    kickAiMarking();
+    refresh();
+    return { ok: true, message: "已加入队列" };
+  } catch (e) {
+    if (e instanceof AttemptError) return { ok: false, error: e.message };
     return { ok: false, error: errorMessage(e) };
   }
 }

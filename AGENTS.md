@@ -36,14 +36,16 @@
 - 账号：管理员单账号（`ADMIN_PASSWORD`）；学生账号由管理员在 `/admin/students` 创建；会话为 `AUTH_SECRET` 签名的 cookie（`src/auth/`）
 - 作答逻辑：`src/attempts/`（开始、自动保存、练习检查、交卷、错题重做），服务端判分；发给学生的题目只能经过 `src/attempts/view.ts`（去掉答案）
 - 管理员查看学生成绩：`src/attempts/admin-results.ts`（只读，含学生答案和答案键，只能在 `requireAdmin()` 之后调用，直接读库、不进共享缓存；读请求不写库，超时未交卷的考试只显示状态、不代为判分），方案见 `docs/admin-results-plan.md`
-- 写作题批改：`src/attempts/grade-writing.ts` 是写作分的唯一写入口（只被管理员 action 引用，必须在 `requireAdmin()` 之后）。写作题的状态始终是 `manual`，用 `responses.gradedAt` 区分待批改 / 已批改；这份作答的写作全部批改完才并入总分（`summarize`），`attempts.score / maxScore` 与成绩页必须同口径；没作答的写作交卷时自动记 0。方案见 `docs/writing-grading-plan.md`（第二期的 AI 预批只是规划：经 homelab 的 LiteLLM，不得把学生作文发给云端模型；AI 只给管理员出草稿，老师保存的才是最终结果、学生只看最终结果）
+- 写作题批改：`src/attempts/grade-writing.ts` 是写作分的唯一写入口（只被管理员 action 引用，必须在 `requireAdmin()` 之后）。写作题的状态始终是 `manual`，用 `responses.gradedAt` 区分待批改 / 已批改；这份作答的写作全部批改完才并入总分（`summarize`），`attempts.score / maxScore` 与成绩页必须同口径；没作答的写作交卷时自动记 0。方案见 `docs/writing-grading-plan.md`
+- 写作题 AI 预批（`src/ai-marking/`，设了 `LLM_BASE_URL` 和 `LLM_MODEL` 才启用）：交卷时有内容的写作入队（`writing_ai_drafts` 表就是队列，进程内一个串行 worker，由 `src/instrumentation.ts` 启动、交卷后 `after()` 唤醒），模型经 LiteLLM、只许自托管，**不得把学生作文发给云端模型**。草稿只给管理员：只能在 `requireAdmin()` 之后读，学生路径不得引用该表；草稿不计入任何总分，老师在批改表单里保存的才是最终结果，学生只看最终结果。提示词在 `src/grading/prompts/mark-writing.ts`，改措辞要升 `PROMPT_VERSION`（分数对措辞敏感）并重新对照老师的批改
 - 部署：homelab k3s（命名空间 `personal-services`，域名 `exam.meirong.dev`），复用集群已有基础设施（`apps-pg` + Vault 动态凭据、Garage S3、Cloudflare Tunnel + Cilium Gateway、ArgoCD）。**只通过 ArgoCD（homelab 仓库的 GitOps）部署**，不要 `kubectl apply/edit/set image`（selfHeal 会改回去）；本仓库的 `deploy/k8s/` 只是要复制进 homelab 仓库的参考清单，步骤与验证状态见 `deploy/README.md`，架构见 `docs/system-design.md` §6.1
+- **发布日志** `docs/release-log.md`：每个部署的版本（= 一次换镜像 pin）记变更、数据库迁移、实际执行的部署步骤、验证和回滚。凡是带迁移（`drizzle/`）、新环境变量、homelab 仓库侧改动的提交，同一个提交里更新"待发布"一节；换了 pin 并验证之后，把它移到"已发布"，部署时间和镜像 pin 以 homelab 提交为准。部署前先读"待发布"里的步骤，做的和写的不一样就改它
 - 镜像由 GitHub Actions（`.github/workflows/image.yml`）原生构建 amd64 + arm64，按 digest 推送 ghcr.io 后合并成多架构 manifest；清单里的镜像必须用 `sha-<commit>@sha256:<digest>`（集群拒绝 `:latest`）
 - 镜像必须构建 `linux/amd64` + `linux/arm64` 多架构版本（集群节点混合架构）；新增原生依赖时确认两种架构都可用
 - 样式：Tailwind CSS
 - 数学公式渲染：KaTeX
 - 数据校验：Zod（题目 schema 唯一来源，前后端共用）
-- 扫描识别：自托管的多模态 LLM（Qwen-VL 系），经 OpenAI 兼容接口（`src/ingest/llm.ts`）直接从图片中提取结构化题目；必要时辅以 OCR。素材受版权保护，识别不把原图发给第三方云服务
+- 扫描识别：自托管的多模态 LLM（Qwen-VL 系），经 OpenAI 兼容接口（`src/llm/client.ts`）直接从图片中提取结构化题目；必要时辅以 OCR。素材受版权保护，识别不把原图发给第三方云服务
 - 测试：Vitest（单元）+ Playwright（端到端）
 - 包管理：pnpm
 
@@ -95,7 +97,7 @@ materials/       # 原始资料与抽取结果，每套题一个目录（只有 
 - 保留每道题与原始扫描页的对应关系，审核界面应并排展示原图与识别结果。
 - 本地素材没有答案键：模型可以给出建议答案（`answerSource: ai_suggested`），但**必须经管理员逐题确认后才能发布**；未确认的建议答案永远不能用于判分。听力题无音频，答案只能人工填写。
 - 调用 LLM 的 prompt 放在独立文件中维护，不要散落在业务代码里。
-- 模型只经 `src/ingest/llm.ts` 调用（端点、模型名、密钥全部来自环境变量）；不要在管线里直接依赖某家厂商的 SDK，也不要在代码里写死模型名或网关地址。模型输出一律过 Zod 校验，不信任原始回复。
+- 模型只经 `src/llm/client.ts` 调用（识别管线和写作 AI 预批共用）（端点、模型名、密钥全部来自环境变量）；不要在管线里直接依赖某家厂商的 SDK，也不要在代码里写死模型名或网关地址。模型输出一律过 Zod 校验，不信任原始回复。
 - 新增或修改识别逻辑时，用 `tests/fixtures/` 中的样例回归验证。
 
 ## 用户体验要求
@@ -146,7 +148,7 @@ pnpm s3:check      # 对 S3_ENDPOINT/S3_BUCKET 指向的存储做读写/分页/�
 - **素材只放 homelab k3s 里的服务**：禁止用本机的 `aws` CLI、本地 MinIO/Garage 或任何云 S3 处理真实试卷数据（版权素材）。需要对真实数据操作 S3/数据库时，只用集群里的 Garage（namespace `garage`）和 `apps-pg`（`databases`），`kubectl` 一律显式带 `--context k3s-homelab`（kubeconfig 里还有真实的 AWS EKS context，绝不能指向它）。创建 bucket/key 等会改动集群共享状态的操作先问用户
 - 保持改动小而聚焦；不要顺手重构无关代码。
 - **仓库不含任何试卷数据**（2026-12-07 起，历史也已清理，仓库为 public；改写前的完整历史在私有存档仓库 `meirongdev/exam-website-archive`，**不要从它 fetch / merge / cherry-pick 任何东西进来**）：页面图、题干、答案键、数据库快照都是受版权保护的素材或可能含学生数据，真实数据只在 homelab 的 `apps-pg` 和 Garage 里。本地的 `.data/`、`materials/`（除 README.md）被 `.gitignore` 忽略，pre-commit 一律拦截；原始 PDF、音频、草稿、`.env*` 同样不提交。本地开发和测试用自制的合成数据（`pnpm demo`、`tests/e2e/seed.ts`）。**不要把真实试卷内容写进测试、文档或代码注释**。
-- 构建产物不得包含 `.data/` 或 `materials/`，也不该带源码、文档、测试（`next.config.ts` 的 `outputFileTracingExcludes` 已排除，文件系统调用带 `turbopackIgnore`；Dockerfile 的构建期守卫会让构建失败）；改动存储相关代码或新增运行时读文件的代码后检查 `.next/standalone`，必要时跑 `scripts/smoke-image.sh <镜像>`。
+- 构建产物不得包含 `.data/` 或 `materials/`，也不该带源码、文档、测试（`next.config.ts` 的 `outputFileTracingExcludes` 已排除，文件系统调用带 `turbopackIgnore`；Dockerfile 的构建期守卫会让构建失败）。例外：`src/instrumentation.ts` 的 trace 不受 `outputFileTracingExcludes` 管（会把整个项目扫进 standalone），所以 Dockerfile 在守卫之后按白名单只留 `.next`、`node_modules`、`package.json`、`server.js`、`drizzle`；改动存储相关代码或新增运行时读文件的代码后检查 `.next/standalone`，必要时跑 `scripts/smoke-image.sh <镜像>`。
 - Next.js 16 启用了 Cache Components：读取 cookies/数据库的组件必须放在 `<Suspense>` 内；读当前时间前先 `await io()`。
 - Next.js 16 会把最近访问的页面隐藏保留在 DOM 中：单选框 `name` 必须全局唯一（含作答 id 或用 `useId()`）；端到端测试的定位器要加 `:visible`。
 - 代码中的标识符使用英文；面向用户的文案使用中文，集中管理便于以后国际化。

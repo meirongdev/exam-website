@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { Suspense } from "react";
 import { requireAdmin } from "@/auth/admin";
+import { countAttemptsWithDraftReadyByPaper } from "@/ai-marking/queue";
 import { countAttemptsToMarkByPaper, countSubmittedStudentsByPaper } from "@/attempts/admin-results";
 import { listTests } from "@/content/repository";
 import { getDb } from "@/db";
@@ -16,6 +17,7 @@ async function TestList() {
   const tests = await listTests(db);
   const submitted = await countSubmittedStudentsByPaper(db);
   const toMark = await countAttemptsToMarkByPaper(db);
+  const draftReady = await countAttemptsWithDraftReadyByPaper(db);
   if (!tests.length) {
     return (
       <p className="text-slate-600">
@@ -45,7 +47,11 @@ async function TestList() {
             {t.papers.filter((p) => p.status === "published").map((p) => (
               <Link key={p.id} href={`/admin/papers/${p.id}/results`} className="text-slate-700 underline">
                 成绩 · {PAPER_LABEL[p.kind]}（{submitted.get(p.id) ?? 0} 人已交卷
-                {(toMark.get(p.id) ?? 0) > 0 && <span className="font-medium text-sky-800">，{toMark.get(p.id)} 份写作待批改</span>}）
+                {(toMark.get(p.id) ?? 0) > 0 && (
+                  <span className="font-medium text-sky-800">
+                    ，{toMark.get(p.id)} 份写作待批改{(draftReady.get(p.id) ?? 0) > 0 && `（${draftReady.get(p.id)} 份已有 AI 草稿）`}
+                  </span>
+                )}）
               </Link>
             ))}
           </span>

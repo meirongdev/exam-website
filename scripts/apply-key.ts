@@ -17,7 +17,7 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import { extractKeySheet } from "@/ingest/extract";
 import { applyKey, KeySheet } from "@/ingest/key";
-import { createLlmClientFromEnv } from "@/ingest/llm";
+import { createLlmClientFromEnv } from "@/llm/client";
 import { renderPdf } from "@/ingest/render";
 import type { AnswerKey } from "@/schema/content";
 

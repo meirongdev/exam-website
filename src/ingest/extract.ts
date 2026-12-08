@@ -3,7 +3,7 @@ import path from "node:path";
 import { z } from "zod";
 import type { RenderedPage } from "./render";
 import { KeySheet } from "./key";
-import type { LlmClient, LlmPart } from "./llm";
+import type { LlmClient, LlmPart } from "@/llm/client";
 import {
   ANSWER_KIND_FOR_TYPE,
   ItemType,

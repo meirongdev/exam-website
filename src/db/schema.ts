@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { boolean, integer, jsonb, pgTable, primaryKey, serial, text, timestamp, uniqueIndex } from "drizzle-orm/pg-core";
+import { boolean, foreignKey, index, integer, jsonb, pgTable, primaryKey, serial, text, timestamp, uniqueIndex } from "drizzle-orm/pg-core";
 import type {
   AnswerKey,
   AnswerSource,
@@ -146,4 +146,40 @@ export const responses = pgTable(
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [primaryKey({ columns: [t.attemptId, t.itemId] })],
+);
+
+export type AiDraftStatus = "pending" | "running" | "done" | "failed";
+
+/**
+ * The AI's draft mark for one writing answer, and the queue that produces it
+ * (docs/writing-grading-plan.md §8.3). Admin-only: a student route never reads this table, and a
+ * draft never becomes a mark by itself; the teacher's saved mark lives on `responses`.
+ */
+export const writingAiDrafts = pgTable(
+  "writing_ai_drafts",
+  {
+    attemptId: integer("attempt_id").notNull(),
+    itemId: integer("item_id").notNull(),
+    status: text("status").$type<AiDraftStatus>().notNull().default("pending"),
+    /** Model calls started for this draft so far. */
+    tries: integer("tries").notNull().default(0),
+    score: integer("score"),
+    /** What the score is out of when the draft was made. */
+    maxScore: integer("max_score"),
+    feedback: text("feedback"),
+    /** The model's working: content points it found covered, and the language errors it picked out. */
+    details: jsonb("details").$type<{ coveredPoints: string[]; errors: { text: string; fix: string }[] }>(),
+    model: text("model"),
+    promptVersion: text("prompt_version"),
+    /** Why the last try failed. Never holds the student's text. */
+    error: text("error"),
+    queuedAt: timestamp("queued_at", { withTimezone: true }).notNull().defaultNow(),
+    startedAt: timestamp("started_at", { withTimezone: true }),
+    finishedAt: timestamp("finished_at", { withTimezone: true }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.attemptId, t.itemId] }),
+    foreignKey({ name: "writing_ai_drafts_response_fk", columns: [t.attemptId, t.itemId], foreignColumns: [responses.attemptId, responses.itemId] }).onDelete("cascade"),
+    index("writing_ai_drafts_queue").on(t.status, t.queuedAt),
+  ],
 );
