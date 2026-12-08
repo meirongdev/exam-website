@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "notes": "A first guess to be settled by listening to `pnpm listening audition`. Ming has three English voices (US_Emma, UK_George, UK_Charlotte), so a second speaker of the same sex is the same voice moved in pitch. Tempo 0.85-0.9 slows the model's 160-190 words a minute to something an A2 learner can follow.",
+  "roles": {
+    "narrator": { "voice": "UK_Charlotte", "tempo": 0.85 },
+    "f1": { "voice": "US_Emma", "tempo": 0.88 },
+    "f2": { "voice": "UK_Charlotte", "tempo": 0.88, "pitch": 1 },
+    "m1": { "voice": "UK_George", "tempo": 0.88 },
+    "m2": { "voice": "UK_George", "tempo": 0.88, "pitch": -2 }
+  },
+  "candidates": []
+}
