@@ -32,68 +32,64 @@
 
 ## 待发布
 
-状态：代码已提交，**没有部署**；AI 预批要用的 LiteLLM key 已建好并放进 Vault（2026-12-08，见第 5 步）。下一版是第 4 版。
+状态：没有待发布的改动。下一版是第 5 版。
 
-### 变更
+---
 
-- **写作题 AI 预批**（默认关闭）：学生交卷后，有内容的写作题进队列，一个串行 worker 经 LiteLLM 调自托管模型出草稿（建议分、评语、覆盖的内容要点、主要语言错误）。草稿只有管理员看得到，批改页上方的"AI 草稿"区块里点"套用到表单"只会填进表单，老师改完保存的才是最终结果，学生只看最终结果。草稿不计入任何总分，老师批改后留作对照。没配置 `LLM_BASE_URL` 和 `LLM_MODEL` 时不入队、页面没有任何 AI 控件。方案和实测见 [`writing-grading-plan.md`](writing-grading-plan.md) §8.3、§10。
+## 已发布
+
+### 第 4 版 · `sha-774ba20` · 2026-12-08
+
+- 镜像：`ghcr.io/meirongdev/exam-website:sha-774ba202aa1cb419ff42797e467673d783d455ed@sha256:8d9793c12a1c5489e0edd9eb4ac931537d4cca334bbc6c9f892e855ccc8c88d3`
+- homelab 提交：`53cb3448`（2026-12-08 21:12 +0800，开 AI 预批）、`92cfbc07`（21:19，换镜像 pin），一起 push　应用提交：`dd37f70..774ba20`
+- **现在线上跑的就是这一版，AI 预批是开着的**（Studio 首选、DGX 兜底）。
+
+#### 变更
+
+- **写作题 AI 预批**：学生交卷后，有内容的写作题进队列，一个串行 worker 经 LiteLLM 调自托管模型出草稿（建议分、评语、覆盖的内容要点、主要语言错误）。草稿只有管理员看得到，批改页上方的"AI 草稿"区块里点"套用到表单"只会填进表单，老师改完保存的才是最终结果，学生只看最终结果。草稿不计入任何总分，老师批改后留作对照。没配置 `LLM_BASE_URL` 和 `LLM_MODEL` 时不入队、页面没有任何 AI 控件。方案和实测见 [`writing-grading-plan.md`](writing-grading-plan.md) §8.3、§10。
 - 管理员首页在"n 份写作待批改"后补"（m 份已有 AI 草稿）"；批改页在草稿排队或生成时每 4 秒自动刷新。
 - 识别管线和 AI 预批共用的 LLM 客户端从 `src/ingest/llm.ts` 挪到 `src/llm/client.ts`（多了 `reasoningEffort`、单次超时和输出上限）；JSON 输出指令从读文件改成代码常量，因为镜像里没有 `src/`。
 - 学生写作页和 AI 共用一个数字数的函数，学生看到的字数不变。
 - 新增 `src/instrumentation.ts`：服务启动时按配置启动 worker。
 - **Dockerfile**：构建后改成按白名单只留 `.next`、`node_modules`、`package.json`、`server.js`、`drizzle`。原因：`instrumentation.ts` 的 trace 不受 `outputFileTracingExcludes` 管，会把整个项目扫进 standalone，原来的"有源码就让构建失败"守卫会让 CI 挂掉（详见 [`writing-grading-plan.md`](writing-grading-plan.md) §10 第 6 条）。
 
-### 数据库迁移
+#### 数据库迁移
 
-`0005_writing_ai_drafts`：新表 `writing_ai_drafts`（AI 草稿和队列）。只增不改，**旧镜像在迁移后仍能跑**（它不认识这张表）。必须在换镜像之前执行：新镜像在入队、读草稿时会读写这张表，库里没有会报错，而 readiness 只检查连通、照样是绿的。
+`0005_writing_ai_drafts`：新表 `writing_ai_drafts`（AI 草稿和队列），只增不改。**已先于换镜像对线上 `exam` 库执行并回读**：迁移记录 6 条；表、主键、索引的属主都是 `exam`，外键 `writing_ai_drafts_response_fk` 在；原有的 25 份作答、484 条答案没动。迁移后、换镜像前，第 3 版照常运行（`/api/health` 200，Pod 没重启）。
 
-### 部署步骤（按顺序）
+#### 部署步骤（实际做的）
 
-标 **[集群]** 的会改共享状态，要先得到同意。
+1. 推送 `main`（`ca52aac`、`774ba20`），`ci` 与 `image` 都通过。构建日志里 Dockerfile 的两段守卫（数据 / 密钥检查、白名单清理）在 amd64、arm64 上都执行成功。
+2. **[集群]** 对线上库执行 `pnpm db:migrate`：经 port-forward 到 apps-pg，登录用 Vault 动态凭据 `database/creds/exam`（登录即 `SET ROLE exam`，表归 `exam`；口令只在环境变量里），迁完立即 `vault lease revoke`，临时用户随之删除。回读见上。
+3. **[集群]** LiteLLM 专用虚拟 key `key_alias=exam-website`。按用户的决定 **Studio 首选、DGX 兜底**（原方案是不带 `aliases`、DGX 首选）：带 key 级 `aliases`（`studio/main`、`studio/qwen3.8-27b`、`qwen3.8-flash-next-tp2` 都改道到 `homelab/studio-first`，和 homelab 其他内部 key 同一个形状），白名单只有 `studio/main` 和 `homelab/studio-first`（不含云端模型），`max_parallel_requests: 1`、`rpm_limit: 60`、不过期。key 存在 LiteLLM 的 Postgres 里，git 管不到。原文放进 Vault `secret/homelab/exam-website` 的 `llm_api_key` 字段（经 stdin 写入）。
+4. **[集群]** homelab `53cb3448`：ExternalSecret 加 `LLM_API_KEY`，Deployment 加 `LLM_BASE_URL=http://litellm.litellm.svc.cluster.local:4000/v1`、`LLM_MODEL=studio/main`。**没有改 NetworkPolicy**（原计划以为要）：exam-website 没有出站白名单，`personal-services` 的 `guard-private-egress` 只拒私网段、Pod CIDR 是例外，集群内的 LiteLLM 本来就连得上。
+5. **[集群]** homelab `92cfbc07`：换镜像 pin。⚠️ `image` workflow 日志里 merge 的"Verify both architectures"那步印出的两行是**单架构** digest（arm64 `013d3bc…`、amd64 `fb146b9…`），不能钉；钉的 index digest 是按 index 媒体类型向 ghcr 取 manifest 得到的 `Docker-Content-Digest`（内含 linux/arm64 与 linux/amd64）。两个提交一起 push，ArgoCD 同步；ExternalSecret 多了字段后 Reloader 又滚动了一次，属预期。
 
-1. 提交并推送 `main`，等 GitHub Actions 的 `ci` 和 `image` 通过。**第一次构建要看一眼 Docker 的 `build` 阶段**：本机没有在 Docker 里构建过这版（OrbStack 没开），清理步骤只在 standalone 的拷贝上验证过。构建 job summary 里有要钉的整行镜像。
-2. **[集群]** 对线上 `exam` 库执行 `pnpm db:migrate`（做法见 `deploy/README.md` §5：port-forward 到 apps-pg，用能 `SET ROLE exam` 的登录）。然后核对：`writing_ai_drafts` 表存在，迁移记录有 6 条，表属主是 `exam`。
-3. **[集群]** 在 homelab 仓库把 `exam-website.yaml` 的镜像 pin 换成第 1 步的整行（多架构 index digest，不是单架构的），`just check`，提交（Conventional Commits，不加 `Co-Authored-By`），push。ArgoCD 3 分钟内同步。注意在镜像行旁边那条"带迁移的版本先迁移再换镜像"的注释保持不动。
-4. 验收（只读，显式写 `--context`）：
-   ```bash
-   kubectl --context oracle-k3s -n argocd get applications personal-services gateway   # Synced + Healthy
-   kubectl --context k3s-homelab -n personal-services rollout status deploy/exam-website
-   kubectl --context k3s-homelab -n personal-services logs deploy/exam-website | grep ai-marking   # 此时应当没有输出：AI 预批是关的
-   curl -sS -o /dev/null -w '%{http_code}\n' https://exam.meirong.dev/api/health            # 200
-   ```
-   再用管理员账号打开一份有学生作答的写作批改页，确认能正常批改，页面上**没有**"AI 草稿"区块。
-5. **（可选）开启 AI 预批**，这是单独的一步，可以晚几天做。每一项都是 **[集群]**：
-   1. ✅ **2026-12-08 已做**：LiteLLM 专用虚拟 key `key_alias=exam-website`。按用户的决定 **Studio 首选、DGX 兜底**：带 key 级 `aliases`（`studio/main`、`studio/qwen3.8-27b`、`qwen3.8-flash-next-tp2` 都改道到 `homelab/studio-first`，和 homelab 其他内部 key 同一个形状），白名单只有 `studio/main` 和 `homelab/studio-first`（不含 `openrouter/*` 等云端模型），`max_parallel_requests: 1`、`rpm_limit: 60`、不过期。key 存在 LiteLLM 的 Postgres 里，git 管不到。回读：库里 `has_aliases`、`has_group` 都是 t；用这把 key 请求 `studio/main`（`reasoning_effort: none`、`max_tokens: 800`）200，`x-litellm-model-api-base` 是 Studio，推理 token 0，约 0.7 秒；spend log 的 `model_group` 是 `homelab/studio-first`；指名 `dgx/main` 403。
-   2. ✅ **2026-12-08 已做**：key 放进 Vault `secret/homelab/exam-website` 的 `llm_api_key` 字段（经 stdin 写入，没进 argv）。
-   3. 在 `exam-website.yaml` 的 ExternalSecret 加 `LLM_API_KEY`（取 `llm_api_key`），Deployment 加 `LLM_BASE_URL=http://litellm.litellm.svc.cluster.local:4000/v1` 和 `LLM_MODEL=studio/main`。**不用改 NetworkPolicy**（原计划以为要）：exam-website 没有出站白名单，`personal-services` 的 `guard-private-egress` 只拒私网段、Pod CIDR 是例外，集群内的 LiteLLM 本来就连得上（xiaogpt 也是这么连的）。
-   4. 提交 homelab、push、等同步。验证：`kubectl … logs deploy/exam-website | grep ai-marking` 出现 `worker started`；用一个专用的测试学生交一份有写作的卷子，几秒后管理员页出现"AI 草稿"，学生的成绩页没有。
-   5. 开启后抽 20–30 份对照老师的批改（草稿表的 `score` 对 `responses.score`），再决定要不要继续显示建议分。
+#### 验证
 
-### 验证
+- 发布前：单元测试 282 个、e2e 15 个、`pnpm check` 通过；对 Studio 的 Qwen4-35B-A3B 做过两次一次性的真实检查（14 篇合成作文 14/14 在期望范围内，平均 1.4 秒；e2e 服务器上学生交卷约 5 秒后出草稿，学生页没有）。
+- key（2026-12-08，已验证）：LiteLLM 库里回读 `has_aliases`、`has_group` 都是 t；用这把 key 发一条批改形状的请求（`studio/main`、`reasoning_effort: none`、`max_tokens: 800`）200，`x-litellm-model-api-base` 是 Studio，推理 token 0，约 0.7 秒，spend log 的 `model_group` 是 `homelab/studio-first`；指名 `dgx/main` 403。
+- 部署后（2026-12-08，已验证）：ArgoCD `personal-services`、`gateway` 都是 Synced + Healthy；只剩一个新 Pod 1/1 Running，镜像是上面的 pin；ExternalSecret `Ready=True`，Secret 里有 `LLM_API_KEY`；日志有 `[ai-marking] worker started: studio/main @ litellm.litellm.svc.cluster.local:4000, 1 at a time`；在 Pod 里用注入的 key 访问网关 `/v1/models` 返回 200；`/api/health` 200，未登录访问 `/` 307，`/api/assets/*` 401。
+- **未验证**：线上还没出过一份真的草稿（没有用测试学生交卷，也没有在管理员页点过"生成 AI 草稿"），所以"交卷 → 入队 → 出草稿 → 学生页看不到"这条链路只在 e2e 环境里验证过。
 
-单元测试 282 个、e2e 15 个、`pnpm check` 通过；对 Studio 的 Qwen4-35B-A3B 做过两次一次性的真实检查（14 篇合成作文 14/14 在期望范围内，平均 1.4 秒；e2e 服务器上学生交卷约 5 秒后出草稿，学生页没有）。**线上未验证**，Docker 构建未验证（见步骤 1）。
+#### 回滚
 
-### 回滚
+- 只关 AI 预批：`git revert` homelab 的 `53cb3448`（去掉 `LLM_*`），已排队的行留在表里不起作用，不影响批改和学生。
+- 回滚镜像：`git revert` homelab 的 `92cfbc07`，回到第 3 版。迁移不用回滚：0005 只加了一张表，第 3 版不碰它；第 3 版也不读 `LLM_*`。
 
-- 只回滚镜像：`git revert` homelab 的那次提交。迁移不用回滚：0005 只加了一张表，旧镜像不碰它。
-- 开启 AI 预批之后出问题：去掉 `LLM_BASE_URL` / `LLM_MODEL`（或 revert 那次 homelab 提交）即可关掉，已排队的行留在表里不起作用，不影响批改和学生。
+#### 已知遗留
 
-### 已知遗留
-
-- 打分还没有和老师的批改对照过；提示词措辞对分数敏感。
+- 打分还没有和老师的批改对照过；提示词措辞对分数敏感。开启后抽 20–30 份对照老师的批改（草稿表的 `score` 对 `responses.score`），再决定要不要继续显示建议分。
 - 第 7 部分（看图）的图不会发给模型，要靠管理员在评分要点里写图的内容。
 - Studio 不可用时网关会把请求降到 DGX（另一个模型），但草稿的 `model` 列记的仍是配置的 `studio/main`，对照分数时从草稿表分不出是谁出的；要分就按时间对 LiteLLM spend log 的 `api_base`（`key_alias=exam-website`）。
+- 第 4 版上线前就已交卷、还没批改的写作没有草稿（只有新交卷的会自动入队），要在批改页点"生成 AI 草稿"。
 - 学生首页的"最高分 / 最近一次"在待批改期间只含客观题（第 3 版起就有）。
-
----
-
-## 已发布
 
 ### 第 3 版 · `sha-dd37f70` · 2026-12-08
 
 - 镜像：`ghcr.io/meirongdev/exam-website:sha-dd37f708f00b6bb8230598b21f25d702dc2b20e2@sha256:fd12fb547fef467f2a7fbb9939afb8e493a54d940bafb23f1a0777a61f3d80a6`
 - homelab 提交：`87a761fb`（2026-12-08 14:39 +0800）　应用提交：`66bcd0c..dd37f70`
-- **现在线上跑的就是这一版**（2026-12-08 核对：Pod 1/1 Running，ArgoCD `personal-services`、`gateway` 都是 Synced + Healthy，`/api/health` 200，未登录访问 `/` 307 到 `/login`，未登录访问 `/api/assets/*` 401）。
+- 第 4 版上线前线上跑的是这一版（2026-12-08 核对：Pod 1/1 Running，ArgoCD `personal-services`、`gateway` 都是 Synced + Healthy，`/api/health` 200，未登录访问 `/` 307 到 `/login`，未登录访问 `/api/assets/*` 401）。
 
 #### 变更
 
