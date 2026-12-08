@@ -139,7 +139,7 @@ pnpm migrate-data --verify-only         # 之后随时复核，不写任何东�
 - **顺序**：先素材后数据库，这样不会出现“卷子已发布但图片还没到”。素材重传是安全的（同样的字节覆盖）；数据库是单个事务，失败不留半截。
 - **校验**：素材逐个读回比 sha256；数据库逐表比行数和全部行的摘要（任何一个值不同都会暴露）。`--only assets|db` 可以只做一边。源快照是复制到临时目录后再打开的，不会改动原目录。
 - **登录哪个库用户**：正式做法是 Vault 动态凭据（`database/creds/exam`，登录即 `SET ROLE exam`，建出来的表归 `exam`），要先完成 §4 第 4 步的 `database.tf`。2026-12-07 那次是 Terraform 还没就绪，临时建了一个 `exam_migrate` 登录角色（成员于 `exam`，`ALTER ROLE … SET role = exam`，口令只走 stdin），迁完已 `DROP ROLE`。
-- **迁移执行到哪了**：以 [`docs/release-log.md`](../docs/release-log.md) 为准。线上现在是 `0005_writing_ai_drafts`（新表 `writing_ai_drafts`，写作 AI 草稿的队列；2026-12-08 随第 4 版先于换镜像执行，登录用 Vault 动态凭据 `database/creds/exam`，迁完 `vault lease revoke`）。
+- **迁移执行到哪了**：以 [`docs/release-log.md`](../docs/release-log.md) 为准。线上现在是 `0006_part_audio_plays`（`parts` 加一列 `audio_plays`，默认 1；2026-12-09 随第 5 版先于换镜像执行）。上一个 `0005_writing_ai_drafts`（新表 `writing_ai_drafts`，写作 AI 草稿的队列）是 2026-12-08 随第 4 版执行的。两次都用 Vault 动态凭据 `database/creds/exam` 登录，迁完按 `lease_id` 吊销自己的租约（**不要用 `vault lease revoke -prefix`**：那会把线上 Pod 正在用的凭据一起吊销）。
 - **写作 AI 预批线上已开启**（2026-12-08，第 4 版）。应用本身默认关：Pod 没设 `LLM_BASE_URL` / `LLM_MODEL` 就不入队、不显示 AI 控件。homelab 清单里设了 `LLM_BASE_URL`（集群内 LiteLLM）、`LLM_MODEL=studio/main`，并经 ExternalSecret 注入 `LLM_API_KEY`（Vault `secret/homelab/exam-website` 的 `llm_api_key`）。key 是 LiteLLM 专用虚拟 key `key_alias=exam-website`：带 `aliases`，Studio 首选、DGX 兜底，`max_parallel_requests: 1`，白名单只有自托管别名。要关就去掉清单里的 `LLM_*`。没改 NetworkPolicy（`personal-services` 只拒私网段，集群内的 LiteLLM 本来就连得上）。详见 `docs/writing-grading-plan.md` §8.3、§10。
 - **以后改了 schema**：先对库跑 `pnpm db:migrate`（新增列、新增表这类向后兼容的改动，旧镜像在迁移后仍能跑），再升级镜像。⚠️ readiness 只检查连通（`select 1`），查不出表结构过期，所以顺序要靠这条约定。
 
@@ -160,6 +160,7 @@ pnpm attach-audio --slug <slug> --apply --plays 2  # 真人录音（只放一遍
 - 重复运行是安全的（同样的字节 = 同样的 key，不重传）。被替换的旧文件默认留在 Garage（可能还有人开着旧链接），确认没人用了再加 `--delete-replaced`。
 - 不需要换镜像、不需要重启：站点读到的就是库里的链接；草稿卷不在学生缓存里，发布时缓存自动失效。
 - 需要先跑过 `pnpm db:migrate` 到 `0006_part_audio_plays`（新增列 `parts.audio_plays`）。
+- **2026-12-09 已对线上执行**：18 套（90 个 Part）全部链接到各自的草稿卷，Garage 里恰好 90 个音频对象且和库里的 key 一一对应；卷子都没发布。登录库用 Vault 动态凭据、写 Garage 用 `exam-website` 的密钥（都只放环境变量），port-forward 同上。
 
 ### 听力音频、字幕和原文的归档（`pnpm listening archive`）
 
