@@ -1,4 +1,5 @@
 import {
+  DeleteObjectCommand,
   DeleteObjectsCommand,
   GetObjectCommand,
   ListObjectsV2Command,
@@ -92,6 +93,11 @@ export function createS3Store(client: S3Sender, bucket: string): AssetStore {
       }
       if (!out.Body) throw new AssetNotFoundError(key);
       return Buffer.from(await out.Body.transformToByteArray());
+    },
+
+    async remove(key) {
+      // S3 answers 204 for a key that is not there, so this is idempotent as it stands.
+      await client.send(new DeleteObjectCommand({ Bucket: bucket, Key: key }));
     },
 
     async removeDir(dir) {

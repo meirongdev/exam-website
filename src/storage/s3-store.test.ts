@@ -1,4 +1,4 @@
-import { DeleteObjectsCommand, GetObjectCommand, ListObjectsV2Command, PutObjectCommand } from "@aws-sdk/client-s3";
+import { DeleteObjectCommand, DeleteObjectsCommand, GetObjectCommand, ListObjectsV2Command, PutObjectCommand } from "@aws-sdk/client-s3";
 import { describe, expect, it } from "vitest";
 import { createS3Store, s3ConfigFromEnv } from "./s3-store";
 import { AssetNotFoundError } from "./store";
@@ -32,6 +32,10 @@ function fakeS3(opts: { pageSize?: number; failDeleteKey?: string } = {}) {
         const more = keys.length > pageSize;
         return { Contents: page.map((Key) => ({ Key })), IsTruncated: more, NextContinuationToken: more ? page[page.length - 1] : undefined };
       }
+      if (command instanceof DeleteObjectCommand) {
+        objects.delete(command.input.Key!);
+        return {};
+      }
       if (command instanceof DeleteObjectsCommand) {
         const errors: { Key: string; Code: string }[] = [];
         for (const { Key } of command.input.Delete!.Objects!) {
@@ -53,6 +57,17 @@ describe("s3 store", () => {
     expect([...(await store.read("tests/a/crops/c1.png"))]).toEqual([9, 8, 7]);
     expect(s3.objects.get("tests/a/crops/c1.png")?.contentType).toBe("image/png");
     expect((s3.calls[0] as PutObjectCommand).input.Bucket).toBe("exam-assets");
+  });
+
+  it("removes one object, and removing a missing one is not an error", async () => {
+    const s3 = fakeS3();
+    const store = createS3Store(s3, "b");
+    await store.write("tests/a/audio/p1.mp3", Buffer.from("1"), "audio/mpeg");
+    await store.write("tests/a/audio/p2.mp3", Buffer.from("2"), "audio/mpeg");
+    await store.remove("tests/a/audio/p1.mp3");
+    await store.remove("tests/a/audio/p1.mp3");
+    expect([...s3.objects.keys()]).toEqual(["tests/a/audio/p2.mp3"]);
+    expect((s3.calls.at(-1) as DeleteObjectCommand).input).toEqual({ Bucket: "b", Key: "tests/a/audio/p1.mp3" });
   });
 
   it("maps NoSuchKey to AssetNotFoundError and lets other failures through", async () => {

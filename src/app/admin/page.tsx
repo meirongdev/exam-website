@@ -6,6 +6,7 @@ import { countAttemptsWithDraftReadyByPaper } from "@/ai-marking/queue";
 import { countAttemptsToMarkByPaper, countSubmittedStudentsByPaper } from "@/attempts/admin-results";
 import { listTests } from "@/content/repository";
 import { getDb } from "@/db";
+import { PageHelp } from "@/features/admin/help/PageHelp";
 
 export const metadata: Metadata = { title: "题库" };
 
@@ -65,6 +66,9 @@ export default function AdminHome() {
   return (
     <main className="mx-auto w-full max-w-4xl p-6">
       <h1 className="mb-4 text-xl font-semibold">题库</h1>
+      <div className="mb-4">
+        <PageHelp page="library" />
+      </div>
       <Suspense fallback={<p className="text-slate-500">加载中…</p>}>
         <TestList />
       </Suspense>

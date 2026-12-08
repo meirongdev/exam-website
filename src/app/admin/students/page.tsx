@@ -4,6 +4,7 @@ import { Suspense } from "react";
 import { requireAdmin } from "@/auth/admin";
 import { listStudents } from "@/attempts/students";
 import { getDb } from "@/db";
+import { PageHelp } from "@/features/admin/help/PageHelp";
 import { CreateStudentForm, StudentRowActions } from "@/features/admin/StudentForms";
 
 export const metadata: Metadata = { title: "学生账号" };
@@ -50,6 +51,7 @@ export default function StudentsPage() {
   return (
     <main className="mx-auto flex w-full max-w-4xl flex-col gap-6 p-6">
       <h1 className="text-xl font-semibold">学生账号</h1>
+      <PageHelp page="students" />
       <CreateStudentForm />
       <Suspense fallback={<p className="text-slate-500">加载中…</p>}>
         <StudentList />

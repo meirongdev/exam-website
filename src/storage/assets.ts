@@ -2,9 +2,9 @@ import path from "node:path";
 import { ByteCache, type CachedAsset } from "./byte-cache";
 import { createFsStore } from "./fs-store";
 import { createS3Client, createS3Store, s3ConfigFromEnv } from "./s3-store";
-import { mimeFor, normalizeAssetKey, type AssetStore } from "./store";
+import { isImmutableKey, MAX_SERVED_ENTRY_BYTES, mimeFor, normalizeAssetKey, type AssetStore } from "./store";
 
-export { AssetNotFoundError, InvalidAssetPathError, mimeFor, normalizeAssetKey } from "./store";
+export { AssetNotFoundError, InvalidAssetPathError, isImmutableKey, MAX_SERVED_ENTRY_BYTES, mimeFor, normalizeAssetKey } from "./store";
 export type { CachedAsset } from "./byte-cache";
 
 /**
@@ -33,13 +33,16 @@ function store(): AssetStore {
  * In-memory copy of recently served files. ASSET_CACHE_MB sizes it (default 64, 0 turns it off).
  * Entries expire after ten minutes, which bounds how long a file replaced by another process
  * (the import CLI) can be served stale; writes made by this process invalidate at once.
+ * Content-addressed files (isImmutableKey: audio) are the exception: they cannot be replaced
+ * under the same key, so they stay until the least-recently-used rule pushes them out.
  */
+const IMMUTABLE_TTL_MS = 6 * 60 * 60_000;
 let served: ByteCache | undefined;
 function servedCache(): ByteCache {
   if (!served) {
     const mb = Number(process.env.ASSET_CACHE_MB ?? 64);
     const maxBytes = Number.isFinite(mb) && mb > 0 ? Math.floor(mb * 1024 * 1024) : 0;
-    served = new ByteCache({ maxBytes, maxEntryBytes: Math.min(8 * 1024 * 1024, Math.floor(maxBytes / 4)), ttlMs: 10 * 60_000 });
+    served = new ByteCache({ maxBytes, maxEntryBytes: Math.min(MAX_SERVED_ENTRY_BYTES, Math.floor(maxBytes / 4)), ttlMs: 10 * 60_000 });
   }
   return served;
 }
@@ -63,7 +66,14 @@ export async function readAsset(rel: string): Promise<Buffer> {
  */
 export async function readAssetForServing(rel: string): Promise<CachedAsset> {
   const key = normalizeAssetKey(rel);
-  return servedCache().get(key, () => store().read(key));
+  return servedCache().get(key, () => store().read(key), isImmutableKey(key) ? { ttlMs: IMMUTABLE_TTL_MS } : {});
+}
+
+/** Removes one asset. Removing one that is not there is not an error. */
+export async function removeAsset(rel: string): Promise<void> {
+  const key = normalizeAssetKey(rel);
+  await store().remove(key);
+  servedCache().delete(key);
 }
 
 /** Removes everything below the directory-like key `rel`. */

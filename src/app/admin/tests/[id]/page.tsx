@@ -6,8 +6,9 @@ import { requireAdmin } from "@/auth/admin";
 import { publishBlockers } from "@/content/checks";
 import { loadTest, type PartRow, type TestRow } from "@/content/repository";
 import { getDb } from "@/db";
-import { AssetImage } from "@/components/AssetImage";
+import { AssetImage, assetUrl } from "@/components/AssetImage";
 import { ExamMarkdown } from "@/components/ExamMarkdown";
+import { PageHelp } from "@/features/admin/help/PageHelp";
 import { ItemEditor } from "@/features/admin/ItemEditor";
 import { PartEditor } from "@/features/admin/PartEditor";
 import { PublishPanel, type Blocker } from "@/features/admin/PublishPanel";
@@ -80,9 +81,17 @@ function PartSection({ test, part, locked }: { test: TestRow; part: PartRow; loc
               例题：{part.example.text} → <strong>{part.example.answer}</strong>
             </p>
           )}
-          {test.papers.some((pp) => pp.kind === "listening" && pp.parts.some((x) => x.id === part.id)) && !part.audioAsset && (
-            <p className="mt-1 text-sm text-red-700">未上传音频（听力发布前需要）</p>
-          )}
+          {test.papers.some((pp) => pp.kind === "listening" && pp.parts.some((x) => x.id === part.id)) &&
+            (part.audioAsset ? (
+              <div className="mt-2 flex flex-col gap-1">
+                <p className="text-sm text-slate-600">
+                  听力录音 · 考试模式可播 {part.audioPlays} 次 · <code className="text-xs">{part.audioAsset.split("/").pop()}</code>
+                </p>
+                <audio controls preload="none" src={assetUrl(part.audioAsset)} className="w-full max-w-md" />
+              </div>
+            ) : (
+              <p className="mt-1 text-sm text-red-700">未关联音频（听力发布前需要）</p>
+            ))}
         </header>
         <Stimulus part={part} />
         <PartEditor part={part} locked={locked} />
@@ -151,6 +160,9 @@ async function Editor({ params, searchParams }: Pick<PageProps<"/admin/tests/[id
         </div>
         <PublishPanel paperId={paper.id} status={paper.status} blockers={blockers} stats={stats} />
         {locked && <p className="text-sm text-slate-600">已发布的试卷为只读；如需修改请先取消发布。</p>}
+      </div>
+      <div className="pt-4">
+        <PageHelp page="review" />
       </div>
       <div className="flex flex-col gap-8 pt-6">
         {paper.parts.map((part) => (

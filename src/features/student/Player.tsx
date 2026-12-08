@@ -4,9 +4,10 @@ import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from
 import { countWords } from "@/grading/words";
 import type { AttemptState, CheckResult } from "@/attempts/service";
 import type { StudentItem, StudentPart } from "@/attempts/view";
-import { AssetImage, assetUrl } from "@/components/AssetImage";
+import { AssetImage } from "@/components/AssetImage";
 import { checkItemsAction, saveResponseAction, submitAttemptAction } from "./actions";
 import { statusLabel, t } from "./copy";
+import { ListeningAudio } from "./ListeningAudio";
 import { Passage } from "./Passage";
 import { browserStorage, readPending, recordPending, settlePending, unsynced, clearPending, type PendingEntry } from "./pending";
 
@@ -105,31 +106,6 @@ function QuestionTile({ number, state, onClick, size = "sm" }: { number: number;
         <span aria-hidden className="absolute right-0 top-0 h-0 w-0 border-l-[10px] border-t-[10px] border-l-transparent border-t-amber-500" />
       )}
     </button>
-  );
-}
-
-function ExamAudio({ src }: { src: string }) {
-  const ref = useRef<HTMLAudioElement>(null);
-  const [plays, setPlays] = useState(0);
-  const [playing, setPlaying] = useState(false);
-  const left = 2 - plays;
-  return (
-    <div className="flex items-center gap-3 rounded-lg border border-slate-200 bg-white p-3">
-      <audio ref={ref} src={src} preload="auto" onEnded={() => setPlaying(false)} />
-      <button
-        type="button"
-        disabled={playing || left <= 0}
-        onClick={() => {
-          setPlays((p) => p + 1);
-          setPlaying(true);
-          ref.current!.currentTime = 0;
-          void ref.current!.play();
-        }}
-        className="rounded-md bg-slate-900 px-3 py-1.5 text-sm text-white disabled:opacity-40"
-      >
-        ▶ {left > 0 ? t.playAudio(left) : t.audioDone}
-      </button>
-    </div>
   );
 }
 
@@ -568,15 +544,7 @@ export function Player({ state, serverNow }: { state: AttemptState; serverNow: n
           {t.example}：{part.example.text} → <strong>{part.example.answer}</strong>
         </p>
       )}
-      {state.paper.kind === "listening" && (
-        <div className="mt-2">
-          {part.audioAsset ? (
-            state.mode === "exam" ? <ExamAudio key={part.id} src={assetUrl(part.audioAsset)} /> : <audio key={part.id} controls src={assetUrl(part.audioAsset)} className="w-full" />
-          ) : (
-            <p className="text-sm text-slate-500">{t.noAudio}</p>
-          )}
-        </div>
-      )}
+      {state.paper.kind === "listening" && <ListeningAudio parts={parts} currentId={part.id} attemptId={state.id} mode={state.mode} />}
     </div>
   );
 

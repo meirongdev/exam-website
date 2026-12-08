@@ -15,6 +15,7 @@ export type StudentPart = {
   stimulus: Stimulus;
   example: { text: string; answer: string } | null;
   audioAsset: string | null;
+  audioPlays: number;
   items: StudentItem[];
 };
 export type StudentPaper = { id: number; kind: PaperKind; durationMin: number; title: string; parts: StudentPart[] };
@@ -35,6 +36,7 @@ export function toStudentPaper(title: string, paper: PaperRow, itemIds: number[]
       stimulus: pt.stimulus,
       example: pt.example,
       audioAsset: pt.audioAsset,
+      audioPlays: pt.audioPlays,
       items: pt.items.filter((i) => wanted.has(i.id)).map(toStudentItem),
     }))
     .filter((pt) => pt.items.length > 0);

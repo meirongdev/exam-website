@@ -2,7 +2,8 @@ import { isAdmin } from "@/auth/admin";
 import { getCurrentStudent } from "@/auth/student";
 import { studentCanReadAsset } from "@/attempts/service";
 import { getDb } from "@/db";
-import { AssetNotFoundError, InvalidAssetPathError, mimeFor, normalizeAssetKey, readAssetForServing } from "@/storage/assets";
+import { AssetNotFoundError, InvalidAssetPathError, isImmutableKey, mimeFor, normalizeAssetKey, readAssetForServing } from "@/storage/assets";
+import { ifRangeAllowsRange, parseRange } from "@/storage/range";
 
 /**
  * `private`, never `public`: the files are copyrighted and every request must pass the
@@ -12,6 +13,13 @@ import { AssetNotFoundError, InvalidAssetPathError, mimeFor, normalizeAssetKey, 
  * then revalidates with the ETag, which costs a 304 and no bytes.
  */
 const CACHE_CONTROL = "private, max-age=3600";
+/**
+ * Audio is named after a hash of its bytes (storage/store.ts isImmutableKey), so what a URL
+ * returns can never change: replacing a recording gives it a new URL. The browser may keep it
+ * for good and never has to ask again, which is what keeps thirty students on one recording,
+ * and every replay, from costing a request each. Still `private`: the login check stays in front.
+ */
+const IMMUTABLE_CACHE_CONTROL = "private, max-age=31536000, immutable";
 
 /** Does an If-None-Match header (a list, `*`, or weak validators) match this ETag? */
 function etagMatches(header: string | null, etag: string): boolean {
@@ -28,8 +36,10 @@ function etagMatches(header: string | null, etag: string): boolean {
  * students only picture crops and audio of published papers.
  *
  * The path is normalized first, and the normalized key is what gets authorized
- * and read, so the file that was checked is the file that is served. A 304 is
- * only ever sent after that check.
+ * and read, so the file that was checked is the file that is served. A 304, a 206 and a 416
+ * are only ever sent after that check: a request with a Range header and no login is a 401.
+ *
+ * One `bytes` range is served as 206 (iOS Safari wants that for audio); see storage/range.ts.
  */
 export async function GET(req: Request, ctx: RouteContext<"/api/assets/[...path]">) {
   const { path } = await ctx.params;
@@ -47,11 +57,23 @@ export async function GET(req: Request, ctx: RouteContext<"/api/assets/[...path]
 
   try {
     const { data, etag } = await readAssetForServing(key);
-    const headers = new Headers({ "Cache-Control": CACHE_CONTROL });
+    const headers = new Headers({ "Cache-Control": isImmutableKey(key) ? IMMUTABLE_CACHE_CONTROL : CACHE_CONTROL, "Accept-Ranges": "bytes" });
     if (etag) headers.set("ETag", etag);
     if (etag && etagMatches(req.headers.get("if-none-match"), etag)) return new Response(null, { status: 304, headers });
     headers.set("Content-Type", mimeFor(key));
     headers.set("X-Content-Type-Options", "nosniff");
+
+    const range = ifRangeAllowsRange(req.headers.get("if-range"), etag) ? parseRange(req.headers.get("range"), data.length) : ({ kind: "full" } as const);
+    if (range.kind === "unsatisfiable") {
+      headers.set("Content-Range", `bytes */${data.length}`);
+      return new Response(null, { status: 416, headers });
+    }
+    if (range.kind === "partial") {
+      const slice = data.subarray(range.start, range.end + 1);
+      headers.set("Content-Range", `bytes ${range.start}-${range.end}/${data.length}`);
+      headers.set("Content-Length", String(slice.length));
+      return new Response(new Uint8Array(slice), { status: 206, headers });
+    }
     return new Response(new Uint8Array(data), { headers });
   } catch (e) {
     // Only "no such asset" is a 404; a storage outage must not look like a missing file.

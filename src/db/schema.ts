@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { boolean, foreignKey, index, integer, jsonb, pgTable, primaryKey, serial, text, timestamp, uniqueIndex } from "drizzle-orm/pg-core";
+import { boolean, foreignKey, index, integer, jsonb, pgTable, primaryKey, serial, smallint, text, timestamp, uniqueIndex } from "drizzle-orm/pg-core";
 import type {
   AnswerKey,
   AnswerSource,
@@ -43,6 +43,8 @@ export const parts = pgTable(
     stimulus: jsonb("stimulus").$type<Stimulus>().notNull(),
     example: jsonb("example").$type<{ text: string; answer: string } | null>(),
     audioAsset: text("audio_asset"),
+    /** How many times a student may play this part's audio in exam mode (practice mode: unlimited). */
+    audioPlays: smallint("audio_plays").notNull().default(1),
   },
   (t) => [uniqueIndex("parts_paper_number").on(t.paperId, t.number)],
 );

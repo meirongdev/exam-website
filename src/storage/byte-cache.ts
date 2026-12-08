@@ -32,7 +32,8 @@ export class ByteCache {
     this.now = opts.now ?? Date.now;
   }
 
-  async get(key: string, load: () => Promise<Buffer>): Promise<CachedAsset> {
+  /** `ttlMs` overrides the default lifetime for this entry (files that can never change keep longer). */
+  async get(key: string, load: () => Promise<Buffer>, opts: { ttlMs?: number } = {}): Promise<CachedAsset> {
     const hit = this.entries.get(key);
     if (hit && hit.expires > this.now()) {
       this.entries.delete(key); // most recently used goes last
@@ -48,7 +49,7 @@ export class ByteCache {
     const promise = load()
       .then((data) => {
         const asset = { data, etag: etagOf(data) };
-        if (generation === this.generation) this.store(key, asset);
+        if (generation === this.generation) this.store(key, asset, opts.ttlMs ?? this.opts.ttlMs);
         return asset;
       })
       .finally(() => {
@@ -81,11 +82,11 @@ export class ByteCache {
     this.entries.delete(key);
   }
 
-  private store(key: string, asset: CachedAsset): void {
+  private store(key: string, asset: CachedAsset, ttlMs: number): void {
     const size = asset.data.length;
     if (size > this.opts.maxEntryBytes || size > this.opts.maxBytes) return;
     this.drop(key);
-    this.entries.set(key, { asset, expires: this.now() + this.opts.ttlMs });
+    this.entries.set(key, { asset, expires: this.now() + ttlMs });
     this.bytes += size;
     while (this.bytes > this.opts.maxBytes) this.drop(this.entries.keys().next().value as string);
   }

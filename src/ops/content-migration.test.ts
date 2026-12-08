@@ -13,6 +13,7 @@ import {
   contentCounts,
   copyContent,
   isHomelabHost,
+  nonHomelabTarget,
   listLocalFiles,
   migrationsExpected,
   missingReferenced,
@@ -128,6 +129,15 @@ describe("where the material may be written", () => {
   it("allows loopback (a port-forward) and in-cluster names only", () => {
     for (const h of ["127.0.0.1", "localhost", "[::1]", "garage.garage.svc", "apps-pg.databases.svc.cluster.local"]) expect(isHomelabHost(h)).toBe(true);
     for (const h of ["s3.amazonaws.com", "exam-assets.s3.ap-northeast-1.amazonaws.com", "garage.example.com", "10.0.0.5", "evil-localhost.com"]) expect(isHomelabHost(h)).toBe(false);
+  });
+
+  it("checks the database and storage addresses a script is about to write to", () => {
+    expect(nonHomelabTarget({})).toBeNull(); // local PGlite and disk
+    expect(nonHomelabTarget({ DATABASE_URL: "postgres://u:p@127.0.0.1:5432/exam", S3_ENDPOINT: "http://garage.garage.svc:3900", S3_BUCKET: "b" })).toBeNull();
+    expect(nonHomelabTarget({ S3_ENDPOINT: "https://s3.amazonaws.com", S3_BUCKET: "b" })).toMatch(/S3_ENDPOINT points at s3\.amazonaws\.com/);
+    expect(nonHomelabTarget({ DATABASE_URL: "postgres://u:p@db.example.com/exam" })).toMatch(/DATABASE_URL points at db\.example\.com/);
+    expect(nonHomelabTarget({ DATABASE_URL: "not a url" })).toMatch(/not a URL/);
+    expect(nonHomelabTarget({ S3_BUCKET: "b" })).toMatch(/S3_ENDPOINT is not/);
   });
 });
 

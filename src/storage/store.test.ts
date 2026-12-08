@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { InvalidAssetPathError, mimeFor, normalizeAssetKey } from "./store";
+import { InvalidAssetPathError, isImmutableKey, mimeFor, normalizeAssetKey } from "./store";
 
 describe("normalizeAssetKey", () => {
   it("keeps ordinary keys as they are", () => {
@@ -22,5 +22,23 @@ describe("mimeFor", () => {
     expect(mimeFor("a/b.PNG")).toBe("image/png");
     expect(mimeFor("a/b.mp3")).toBe("audio/mpeg");
     expect(mimeFor("a/b.bin")).toBe("application/octet-stream");
+  });
+});
+
+describe("isImmutableKey", () => {
+  it("is true only for audio named after a hash of its bytes", () => {
+    expect(isImmutableKey("tests/ket-1/audio/listening-part1-0123456789ab.mp3")).toBe(true);
+  });
+
+  it.each([
+    "tests/ket-1/audio/listening-part1.mp3", // a name without a hash can be overwritten in place
+    "tests/ket-1/audio/listening-part1-0123456789a.mp3", // hash too short
+    "tests/ket-1/audio/listening-part1-0123456789AB.mp3", // upper case is not what we write
+    "tests/ket-1/crops/c-0123456789ab.png", // crops can be re-rendered under the same name
+    "tests/ket-1/pages/p1.png",
+    "tests/ket-1/audio/sub/listening-part1-0123456789ab.mp3",
+    "other/ket-1/audio/listening-part1-0123456789ab.mp3",
+  ])("is false for %s", (key) => {
+    expect(isImmutableKey(key)).toBe(false);
   });
 });

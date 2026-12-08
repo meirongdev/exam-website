@@ -191,6 +191,8 @@ export const PartExample = z.object({
   answer: z.string().min(1),
 });
 
+export const MAX_AUDIO_PLAYS = 3;
+
 export const Part = z.object({
   number: z.number().int().min(1),
   instructions: z.string().min(1),
@@ -200,6 +202,11 @@ export const Part = z.object({
   stimulus: Stimulus.default({ kind: "none" }),
   example: PartExample.nullable().default(null),
   audioAsset: z.string().nullable().default(null),
+  /**
+   * Plays allowed in exam mode. 1 when the recording already contains its own repeat (the
+   * synthesized listening audio does), 2 for a recording that is played through once.
+   */
+  audioPlays: z.number().int().min(1).max(MAX_AUDIO_PLAYS).default(1),
   items: z.array(Item).min(1),
 });
 export type Part = z.infer<typeof Part>;

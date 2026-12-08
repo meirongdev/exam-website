@@ -33,6 +33,11 @@ export function createFsStore(root: string): AssetStore {
       }
     },
 
+    async remove(key) {
+      // Only files: `force` ignores a missing key, and a directory is refused rather than emptied.
+      await fs.rm(/*turbopackIgnore: true*/ resolve(key), { force: true });
+    },
+
     async removeDir(dir) {
       await fs.rm(/*turbopackIgnore: true*/ resolve(dir), { recursive: true, force: true });
     },

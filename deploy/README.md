@@ -43,10 +43,12 @@ Cloudflare Tunnel → Cilium Gateway → exam-website (1 副本) ──▶ apps-
 |---|---|---|
 | 服务端进程内 | 已发布试卷的学生视图（`src/attempts/view.ts` 生成，**不含答案**，深度冻结） | 发布/取消发布/编辑时立即清空；另有 5 分钟 TTL 兜底。草稿永不缓存 |
 | 服务端进程内 | "有已发布试卷的 test slug 集合"（资源授权用，替代每张图一次查库） | 同上；30 秒 TTL |
-| 服务端进程内 | 裁剪图、音频的字节（`ASSET_CACHE_MB`，默认 64，0 关闭；10 分钟 TTL，超过 8MB 的文件不缓存） | 本进程写入/删除时失效 |
+| 服务端进程内 | 裁剪图、音频的字节（`ASSET_CACHE_MB`，默认 64，0 关闭；10 分钟 TTL，超过 8MB 的文件不缓存）。**音频文件名带内容哈希、永远不变，所以不设 10 分钟过期（6 小时，实际由最近最少使用淘汰）**；每个音频 ≤ 8MB（`pnpm attach-audio` 强制），因此每次请求（含 `Range` 切片）都从内存回答 | 本进程写入/删除时失效 |
 | 服务端 | 并发请求合并：一个班同时打开同一份卷子 = 1 次查库、每张图 1 次存储读取 | — |
-| 浏览器（私有缓存） | `/api/assets/*`：`Cache-Control: private, max-age=3600` + `ETag`，过期后条件请求返回 304、不传内容 | — |
+| 浏览器（私有缓存） | `/api/assets/*`：`Cache-Control: private, max-age=3600` + `ETag`，过期后条件请求返回 304、不传内容。**听力音频（名字带哈希）用 `private, max-age=31536000, immutable`**：一台设备只下载一次，重做、练习里反复回放都不再发请求。支持 `Range`（206），iOS Safari 播音频要 | — |
 | 边缘（Cloudflare） | 只有 `/_next/static/*`（带哈希的 JS/CSS，`public, immutable`，Cloudflare 按扩展名默认就缓存） | 文件名带哈希，无需失效 |
+
+**多人同时考听力**：一个班 30 人同时开始，同一个 Part 的音频在服务端是 1 次存储读取（并发的未命中合并成一次）、之后都从内存回答；每个学生设备只下载一次。真正的成本是出口带宽（经 Cloudflare Tunnel 回家宽带，不能用边缘缓存，原因见下），所以音频按 64 kbps 单声道编码（约 0.5 MB/分钟）。内存：一套听力卷的五个音频合计约 25 MB 以内，`ASSET_CACHE_MB=48` 能放下一套多一点；同时有三四套听力卷在被考时会被淘汰重读（读的是集群内的 Garage，便宜），那时再把它调到 96，Pod 内存上限 640Mi 够用。
 
 效果：学生首页原来每份已发布试卷都把整套题连答案从数据库读一遍（16 份卷子约 80 条查询），现在只剩 2 条；做题页每次打开/刷新不再重读整套题；每张图不再每次查库和读存储。
 
@@ -142,6 +144,35 @@ pnpm migrate-data --verify-only         # 之后随时复核，不写任何东�
 - **以后改了 schema**：先对库跑 `pnpm db:migrate`（新增列、新增表这类向后兼容的改动，旧镜像在迁移后仍能跑），再升级镜像。⚠️ readiness 只检查连通（`select 1`），查不出表结构过期，所以顺序要靠这条约定。
 
 **2026-12-07 的执行记录**：干跑 → `--apply` → 另一次 `--verify-only`，均通过。素材 728 个文件（102.9 MB）全部读回一致，Garage 里恰好 728 个对象；数据库 `tests 18 / papers 36 / parts 216 / items 1026 / assets 296` 逐表摘要一致，`students`、`attempts` 为 0，已发布试卷 16 份。
+
+### 听力音频：存进对象存储并写好链接（`pnpm attach-audio`）
+
+站点没有音频上传入口：音频在站外做好（方案 [`docs/listening-plan.md`](../docs/listening-plan.md)），这个命令把每个 Part 的 mp3 存进 Garage，再更新 `parts.audio_asset`。和 `migrate-data` 一样从工作站经 `kubectl port-forward` 运行，环境变量一样；**目标不是回环地址或集群内域名就拒绝**。
+
+```bash
+pnpm attach-audio --slug <slug>                    # 干跑：读库、检查文件、列出每个 Part 的 key，什么都不写
+pnpm attach-audio --slug <slug> --apply            # 先传文件并读回比对，再在一个事务里改链接
+pnpm attach-audio --slug <slug> --apply --plays 2  # 真人录音（只放一遍）：考试模式可播 2 次；合成音频保持默认 1
+```
+
+- 文件名里要有 Part 编号：`part-1.mp3` … `part-5.mp3`，默认读 `materials/<slug>/listening/audio/`，`--dir` 可改。每个文件不超过 8 MB，必须是 MP3。有任何问题就一个都不写，把所有问题列出来。
+- 只能改**草稿**卷：已发布的先在后台「取消发布」。链接好之后在审核页每个 Part 下面点播放器逐个听，再发布。
+- 重复运行是安全的（同样的字节 = 同样的 key，不重传）。被替换的旧文件默认留在 Garage（可能还有人开着旧链接），确认没人用了再加 `--delete-replaced`。
+- 不需要换镜像、不需要重启：站点读到的就是库里的链接；草稿卷不在学生缓存里，发布时缓存自动失效。
+- 需要先跑过 `pnpm db:migrate` 到 `0006_part_audio_plays`（新增列 `parts.audio_plays`）。
+
+### 听力音频、字幕和原文的归档（`pnpm listening archive`）
+
+做好的一套（音频 + 每个 Part 的字幕 + 原文 + 清单）存进同一个桶的 `archive/listening/<slug>/<日期>-<哈希>/`，用来保存和以后重新链接，**不被站点使用，学生读不到**（`/api/assets` 对 `archive/` 开头的 key 只放行管理员）。环境变量和 port-forward 同上一节（只要 `S3_*`，不需要 `DATABASE_URL`）；目标不是回环地址或集群内域名就拒绝。
+
+```bash
+pnpm listening archive --slug <slug>            # 干跑：读存储，列出会写哪些文件、哪些已经在
+pnpm listening archive --slug <slug> --apply    # 写入并逐个读回比对，成功后写 materials/<slug>/listening/archive.json
+pnpm listening archive --all --apply            # 所有有成品的卷子，逐套；没做好的跳过并写明原因
+```
+
+- 目录名带内容哈希：同一套重复归档什么都不做；内容变了是新目录，旧的不动。已存在但内容不同就拒绝。
+- 用现有的桶，不新建桶或密钥。对线上写，每次先问用户。
 
 ## 6. 仓库清理与公开（2026-12-07 已完成）
 

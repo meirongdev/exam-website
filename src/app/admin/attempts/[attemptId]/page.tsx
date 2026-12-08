@@ -12,6 +12,7 @@ import { AttemptError } from "@/attempts/service";
 import { getDb } from "@/db";
 import { AutoRefresh } from "@/features/admin/AutoRefresh";
 import { GradeWritingForm } from "@/features/admin/GradeWritingForm";
+import { PageHelp } from "@/features/admin/help/PageHelp";
 import { ItemResultList, ScoreCard } from "@/features/results/AttemptResultView";
 import { adminResultsCopy as c, elapsedMinutes } from "@/features/results/format";
 import { formatDateTime } from "@/time";
@@ -61,6 +62,8 @@ async function Detail({ params }: Pick<PageProps<"/admin/attempts/[attemptId]">,
           {minutes != null ? ` · 用时 ${minutes} 分钟` : ""}
         </p>
       </header>
+
+      <PageHelp page="attempt" />
 
       {working && <AutoRefresh />}
       {d.result ? (

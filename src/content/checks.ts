@@ -151,7 +151,7 @@ export function publishBlockers(paper: Paper): Issue[] {
   const blockers = checkPaper(paper).filter((i) => i.severity === "error");
   if (paper.kind === "listening") {
     for (const part of paper.parts) {
-      if (!part.audioAsset) blockers.push({ severity: "error", paper: paper.kind, part: part.number, message: "no audio uploaded" });
+      if (!part.audioAsset) blockers.push({ severity: "error", paper: paper.kind, part: part.number, message: "no audio linked" });
     }
   }
   return [...blockers, ...answerBlockers(paper)];

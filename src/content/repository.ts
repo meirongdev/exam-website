@@ -3,7 +3,7 @@ import type { Db } from "@/db";
 import { assets, items, papers, parts, tests } from "@/db/schema";
 import { z } from "zod";
 import { invalidateContent } from "./cache";
-import { Item as ItemSchema, PartExample, Stimulus as StimulusSchema, type Stimulus, type AnswerKey, type AnswerSource, type Item, type ItemPrompt, type Paper, type PaperKind, type Part, type TestDocument } from "@/schema/content";
+import { Item as ItemSchema, MAX_AUDIO_PLAYS, PartExample, Stimulus as StimulusSchema, type Stimulus, type AnswerKey, type AnswerSource, type Item, type ItemPrompt, type Paper, type PaperKind, type Part, type TestDocument } from "@/schema/content";
 
 export class TestExistsError extends Error {}
 
@@ -45,6 +45,7 @@ export async function insertTestDocument(db: Db, doc: TestDocument, pages: PageA
             stimulus: part.stimulus,
             example: part.example,
             audioAsset: part.audioAsset,
+            audioPlays: part.audioPlays,
           })
           .returning({ id: parts.id });
         await tx.insert(items).values(
@@ -136,6 +137,7 @@ export async function loadTest(db: Db, testId: number): Promise<TestRow | null> 
           stimulus: pt.stimulus,
           example: pt.example,
           audioAsset: pt.audioAsset,
+          audioPlays: pt.audioPlays,
           items: itemRows
             .filter((i) => i.partId === pt.id)
             .map((i) => ({
@@ -219,6 +221,37 @@ export async function updatePart(db: Db, partId: number, patch: PartPatch): Prom
     example: patch.example ? PartExample.parse(patch.example) : null,
   };
   await db.update(parts).set(value).where(eq(parts.id, partId));
+  invalidateContent(db);
+}
+
+export type PartAudio = { partId: number; audioAsset: string; audioPlays: number };
+
+/**
+ * Points parts at their audio files, all or none. Used by `pnpm attach-audio` after the files are
+ * in the store; the site itself never receives audio. Only draft papers are touched: a published
+ * paper is read-only, and a student's browser may already hold the link it has.
+ */
+export async function setPartAudios(db: Db, updates: PartAudio[]): Promise<void> {
+  if (updates.length === 0) return;
+  await db.transaction(async (tx) => {
+    const rows = await tx
+      .select({ id: parts.id, status: papers.status })
+      .from(parts)
+      .innerJoin(papers, eq(parts.paperId, papers.id))
+      .where(inArray(parts.id, updates.map((u) => u.partId)));
+    const found = new Map(rows.map((r) => [r.id, r.status]));
+    for (const u of updates) {
+      const status = found.get(u.partId);
+      if (status === undefined) throw new Error(`part ${u.partId} not found`);
+      if (status === "published") throw new Error(`part ${u.partId} belongs to a published paper: unpublish it first`);
+    }
+    for (const u of updates) {
+      await tx
+        .update(parts)
+        .set({ audioAsset: z.string().min(1).parse(u.audioAsset), audioPlays: z.number().int().min(1).max(MAX_AUDIO_PLAYS).parse(u.audioPlays) })
+        .where(eq(parts.id, u.partId));
+    }
+  });
   invalidateContent(db);
 }
 

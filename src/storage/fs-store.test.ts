@@ -33,6 +33,17 @@ describe("fs store", () => {
     await expect(store.write("a/../../outside.txt", Buffer.from("x"), "text/plain")).rejects.toBeInstanceOf(InvalidAssetPathError);
   });
 
+  it("removes one file and nothing else, and a missing file is not an error", async () => {
+    const store = createFsStore(root);
+    await store.write("tests/a/audio/p1.mp3", Buffer.from("1"), "audio/mpeg");
+    await store.write("tests/a/audio/p2.mp3", Buffer.from("2"), "audio/mpeg");
+    await store.remove("tests/a/audio/p1.mp3");
+    await expect(store.read("tests/a/audio/p1.mp3")).rejects.toBeInstanceOf(AssetNotFoundError);
+    expect((await store.read("tests/a/audio/p2.mp3")).toString()).toBe("2");
+    await expect(store.remove("tests/a/audio/p1.mp3")).resolves.toBeUndefined();
+    await expect(store.remove("../outside.mp3")).rejects.toBeInstanceOf(InvalidAssetPathError);
+  });
+
   it("removes a directory but not its siblings", async () => {
     const store = createFsStore(root);
     await store.write("tests/ket-1/pages/p1.png", Buffer.from("a"), "image/png");

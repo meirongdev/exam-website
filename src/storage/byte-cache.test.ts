@@ -72,6 +72,18 @@ describe("ByteCache", () => {
     expect(cache.totalBytes).toBe(10);
   });
 
+  it("a per-entry ttl overrides the default, both ways", async () => {
+    const { cache, advance } = make();
+    let loads = 0;
+    const load = async () => (loads++, buf(10));
+    await cache.get("long", load, { ttlMs: 10_000 });
+    await cache.get("short", load, { ttlMs: 100 });
+    advance(5_000);
+    await cache.get("long", load, { ttlMs: 10_000 }); // still cached
+    await cache.get("short", load, { ttlMs: 100 }); // expired: loaded again
+    expect(loads).toBe(3);
+  });
+
   it("delete and deletePrefix drop entries, and a read in flight is not stored afterwards", async () => {
     const { cache } = make();
     const load = (n: number) => async () => buf(n);

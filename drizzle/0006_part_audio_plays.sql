@@ -1,0 +1,1 @@
+ALTER TABLE "parts" ADD COLUMN "audio_plays" smallint DEFAULT 1 NOT NULL;

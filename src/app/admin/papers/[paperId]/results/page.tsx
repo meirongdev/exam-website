@@ -7,6 +7,7 @@ import { requireAdmin } from "@/auth/admin";
 import { listPaperResults, type PaperResultRow } from "@/attempts/admin-results";
 import { AttemptError } from "@/attempts/service";
 import { getDb } from "@/db";
+import { PageHelp } from "@/features/admin/help/PageHelp";
 import { adminResultsCopy as c } from "@/features/results/format";
 import { formatDateTime } from "@/time";
 import { t } from "@/features/student/copy";
@@ -69,6 +70,8 @@ async function Results({ params }: Pick<PageProps<"/admin/papers/[paperId]/resul
         </h1>
         {r.paper.status !== "published" && <p className="text-sm text-amber-700">{c.unpublishedNote}</p>}
       </header>
+
+      <PageHelp page="results" />
 
       <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         {[

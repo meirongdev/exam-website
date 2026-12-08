@@ -332,6 +332,10 @@ describe("listing and assets", () => {
     expect(await studentCanReadAsset(db, "tests/sample/crops/p1-abc.png")).toBe(true);
     expect(await studentCanReadAsset(db, "tests/sample/pages/p1.png")).toBe(false);
     expect(await studentCanReadAsset(db, "tests/sample/crops/../pages/p1.png")).toBe(false);
+    // The archived listening set (transcript, subtitles, audio; scripts/listening/archive.ts) gives the answers away.
+    for (const key of ["archive/listening/sample/2026-12-08-0123abcd/subtitles/part-1.vtt", "archive/listening/sample/2026-12-08-0123abcd/audio/part-1.mp3", "archive/listening/sample/2026-12-08-0123abcd/transcript.txt"]) {
+      expect(await studentCanReadAsset(db, key)).toBe(false);
+    }
     await setPaperStatus(db, paperId, "draft");
     expect(await studentCanReadAsset(db, "tests/sample/crops/p1-abc.png")).toBe(false);
   });

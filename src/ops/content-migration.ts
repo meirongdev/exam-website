@@ -65,6 +65,26 @@ export function isHomelabHost(hostname: string): boolean {
   return h === "localhost" || h === "127.0.0.1" || h === "[::1]" || h === "::1" || h.endsWith(".svc") || h.endsWith(".svc.cluster.local");
 }
 
+/**
+ * What is wrong with where DATABASE_URL and S3_* point, or null when it is fine (both may be unset:
+ * that is the local PGlite and the local disk). Scripts that write exam material check this first.
+ */
+export function nonHomelabTarget(env: Record<string, string | undefined> = process.env): string | null {
+  for (const name of ["DATABASE_URL", "S3_ENDPOINT"]) {
+    const raw = env[name];
+    if (!raw) continue;
+    let host: string;
+    try {
+      host = new URL(raw).hostname;
+    } catch {
+      return `${name} is not a URL`;
+    }
+    if (!isHomelabHost(host)) return `${name} points at ${host}: exam material only goes to homelab services (loopback or *.svc)`;
+  }
+  if (env.S3_BUCKET && !env.S3_ENDPOINT) return "S3_BUCKET is set but S3_ENDPOINT is not";
+  return null;
+}
+
 // ---------------------------------------------------------------------------
 // Source snapshot
 // ---------------------------------------------------------------------------

@@ -9,6 +9,7 @@ export default function AdminLayout({ children }: LayoutProps<"/admin">) {
         <nav className="flex gap-3 text-sm text-slate-600">
           <Link href="/admin" className="hover:text-slate-900">题库</Link>
           <Link href="/admin/students" className="hover:text-slate-900">学生</Link>
+          <Link href="/admin/help" className="hover:text-slate-900">使用说明</Link>
         </nav>
         <form action={logout} className="ml-auto">
           <button className="text-sm text-slate-600 hover:text-slate-900">退出</button>

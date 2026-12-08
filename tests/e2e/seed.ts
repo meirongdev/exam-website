@@ -8,6 +8,7 @@ import sharp from "sharp";
 import { getDb } from "@/db";
 import { KET_LAYOUT } from "@/content/checks";
 import { documentCrops, renderCrop } from "@/content/crops";
+import { applyAttach, planAttach, type AudioInput } from "@/content/attach-audio";
 import { insertTestDocument, loadTest, setPaperStatus, type PageAsset } from "@/content/repository";
 import { saveResponse, startAttempt, submitAttempt } from "@/attempts/service";
 import { createStudent } from "@/attempts/students";
@@ -140,6 +141,51 @@ await createStudent(db, { username: "e2e-student", displayName: "小明", passwo
 // Used only by the lockout test, so locking it cannot affect the other tests.
 await createStudent(db, { username: "e2e-locked", displayName: "小锁", password: "locked-pass" });
 console.log(`seeded published test ${studentTestId} and student e2e-student`);
+
+// A listening test, still a draft, with audio linked the way `pnpm attach-audio` does it: the admin e2e
+// listens to it and publishes it, the student e2e plays it. A silent mp3 is built by hand (no ffmpeg needed):
+// 417-byte MPEG-1 Layer III frames, 26 ms each, which every browser decodes as silence.
+function silentMp3(seconds: number, tag: string): Buffer {
+  const frame = Buffer.alloc(417);
+  frame.set([0xff, 0xfb, 0x90, 0x00]);
+  return Buffer.concat([...Array.from({ length: Math.round(seconds / 0.026) }, () => frame), Buffer.from(tag)]);
+}
+const audioDoc = TestDocument.parse({
+  slug: "e2e-audio",
+  title: "E2E Audio Test",
+  source: { file: "audio.pdf", pageCount: 1 },
+  papers: [
+    {
+      kind: "listening",
+      durationMin: 30,
+      parts: KET_LAYOUT.listening.map((spec) => ({
+        number: spec.part,
+        instructions: "Listen and choose.",
+        context: `You will hear a short talk for part ${spec.part}.`,
+        sourcePages: [1],
+        items: Array.from({ length: spec.to - spec.from + 1 }, (_, i) => ({
+          number: spec.from + i,
+          prompt: { type: "mcq" as const, stem: `Audio question ${spec.from + i}?`, options: [{ key: "A", text: "one" }, { key: "B", text: "two" }, { key: "C", text: "three" }] },
+          answer: { kind: "choice" as const, correct: "A" },
+          answerSource: "admin" as const,
+        })),
+      })),
+    },
+  ],
+});
+await insertTestDocument(db, audioDoc, []);
+// Part 3 is long enough to switch Parts while it plays; Part 2 may be played twice, the others once.
+const once: AudioInput[] = [
+  { name: "part-1.mp3", bytes: silentMp3(1, "p1") },
+  { name: "part-3.mp3", bytes: silentMp3(4, "p3") },
+  { name: "part-4.mp3", bytes: silentMp3(1, "p4") },
+  { name: "part-5.mp3", bytes: silentMp3(1, "p5") },
+];
+const twice: AudioInput[] = [{ name: "part-2.mp3", bytes: silentMp3(1, "p2") }];
+await applyAttach(db, await planAttach(db, "e2e-audio", once, { plays: 1 }), once);
+await applyAttach(db, await planAttach(db, "e2e-audio", twice, { plays: 2 }), twice);
+await createStudent(db, { username: "e2e-listener", displayName: "小听", password: "listen-pass" });
+console.log("seeded draft listening test e2e-audio (audio linked) and student e2e-listener");
 
 // Students for the admin results view: one has handed in an exam (3 of 5 correct, writing not marked yet),
 // the other has done nothing. A third one is only for the marking test, which changes its attempt.
