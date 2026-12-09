@@ -160,7 +160,7 @@ pnpm attach-audio --slug <slug> --apply --plays 2  # 真人录音（只放一遍
 - 重复运行是安全的（同样的字节 = 同样的 key，不重传）。被替换的旧文件默认留在 Garage（可能还有人开着旧链接），确认没人用了再加 `--delete-replaced`。
 - 不需要换镜像、不需要重启：站点读到的就是库里的链接；草稿卷不在学生缓存里，发布时缓存自动失效。
 - 需要先跑过 `pnpm db:migrate` 到 `0006_part_audio_plays`（新增列 `parts.audio_plays`）。
-- **2026-12-09 已对线上执行**：18 套（90 个 Part）全部链接到各自的草稿卷，Garage 里恰好 90 个音频对象且和库里的 key 一一对应；卷子都没发布。登录库用 Vault 动态凭据、写 Garage 用 `exam-website` 的密钥（都只放环境变量），port-forward 同上。
+- **2026-12-09 已对线上执行**：18 套（90 个 Part）全部链接到各自的草稿卷，Garage 里恰好 90 个音频对象且和库里的 key 一一对应；18 份听力卷随后已发布（2026-12-09）。登录库用 Vault 动态凭据、写 Garage 用 `exam-website` 的密钥（都只放环境变量），port-forward 同上。
 
 ### 听力音频、字幕和原文的归档（`pnpm listening archive`）
 
