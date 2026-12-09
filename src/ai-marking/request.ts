@@ -1,3 +1,4 @@
+import "server-only";
 import { AttemptError } from "@/attempts/errors";
 import type { Db } from "@/db";
 import { requeueDraft, type DraftKey } from "./queue";

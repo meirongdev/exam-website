@@ -50,6 +50,13 @@
       "when": 1796741372446,
       "tag": "0006_part_audio_plays",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1796784633504,
+      "tag": "0007_performance_indexes",
+      "breakpoints": true
     }
   ]
 }

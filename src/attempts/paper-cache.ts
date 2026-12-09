@@ -1,8 +1,8 @@
-import { eq } from "drizzle-orm";
+import { asc, eq, sql } from "drizzle-orm";
 import type { Db } from "@/db";
-import { papers, tests } from "@/db/schema";
-import { contentCaches, type PaperContent } from "@/content/cache";
-import { getPaperTestId, loadTest } from "@/content/repository";
+import { items, papers, parts, tests } from "@/db/schema";
+import { contentCaches, type PaperContent, type PublishedPaperSummary } from "@/content/cache";
+import { loadSinglePaper } from "@/content/repository";
 import { AttemptError } from "./errors";
 import { toStudentPaper } from "./view";
 
@@ -21,10 +21,9 @@ function deepFreeze<T>(value: T): T {
 }
 
 async function loadPaperContent(db: Db, paperId: number): Promise<PaperContent> {
-  const testId = await getPaperTestId(db, paperId);
-  const test = testId == null ? null : await loadTest(db, testId);
-  const paper = test?.papers.find((p) => p.id === paperId);
-  if (!test || !paper) throw new AttemptError("试卷不存在");
+  const loaded = await loadSinglePaper(db, paperId);
+  if (!loaded) throw new AttemptError("试卷不存在", "not_found");
+  const { test, paper } = loaded;
   const allItemIds = paper.parts.flatMap((pt) => pt.items.map((i) => i.id));
   return deepFreeze({
     testId: test.id,
@@ -37,6 +36,29 @@ async function loadPaperContent(db: Db, paperId: number): Promise<PaperContent> 
 
 export function getPaperContent(db: Db, paperId: number): Promise<PaperContent> {
   return contentCaches(db).papers.get(paperId, () => loadPaperContent(db, paperId), (c) => c.status === "published");
+}
+
+/** Published papers with item counts, shared across students (answer-free metadata only). */
+export function getPublishedPaperSummaries(db: Db): Promise<readonly PublishedPaperSummary[]> {
+  return contentCaches(db).publishedPapers.get("all", async () => {
+    const rows = await db
+      .select({
+        paperId: papers.id,
+        kind: papers.kind,
+        durationMin: papers.durationMin,
+        testId: tests.id,
+        testTitle: tests.title,
+        itemCount: sql<number>`count(${items.id})::int`,
+      })
+      .from(papers)
+      .innerJoin(tests, eq(papers.testId, tests.id))
+      .leftJoin(parts, eq(parts.paperId, papers.id))
+      .leftJoin(items, eq(items.partId, parts.id))
+      .where(eq(papers.status, "published"))
+      .groupBy(papers.id, tests.id)
+      .orderBy(asc(tests.id), asc(papers.id));
+    return deepFreeze(rows);
+  });
 }
 
 /** Slugs of tests that have at least one published paper: whose crops and audio students may read. */

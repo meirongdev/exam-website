@@ -1,3 +1,4 @@
+import "server-only";
 import { eq, and } from "drizzle-orm";
 import type { Db } from "@/db";
 import { attempts, responses } from "@/db/schema";
@@ -32,15 +33,16 @@ export type WritingMarked = {
  */
 export async function gradeWriting(db: Db, attemptId: number, itemId: number, mark: WritingMark, now: Date): Promise<WritingMarked> {
   const [a] = await db.select().from(attempts).where(eq(attempts.id, attemptId));
-  if (!a) throw new AttemptError("作答记录不存在");
-  if (!a.submittedAt) throw new AttemptError("这次作答还没有交卷，不能批改");
+  if (!a) throw new AttemptError("作答记录不存在", "not_found");
+  if (!a.submittedAt) throw new AttemptError("这次作答还没有交卷，不能批改", "not_submitted");
 
-  const { paper } = await loadPaper(db, a.paperId);
-  const found = itemsInScope(paper, a.itemIds).find((x) => x.item.id === itemId);
+  const [loaded, [row]] = await Promise.all([
+    loadPaper(db, a.paperId),
+    db.select().from(responses).where(and(eq(responses.attemptId, attemptId), eq(responses.itemId, itemId))),
+  ]);
+  const found = itemsInScope(loaded.paper, a.itemIds).find((x) => x.item.id === itemId);
   if (!found) throw new AttemptError("题目不在这次作答范围内");
   if (found.item.prompt.type !== "writing") throw new AttemptError("只有写作题需要批改");
-
-  const [row] = await db.select().from(responses).where(and(eq(responses.attemptId, attemptId), eq(responses.itemId, itemId)));
   if (!row || isBlank(row.value)) throw new AttemptError("学生没有写这道题，无需批改");
 
   const max = row.gradedAt != null && row.maxScore != null && row.maxScore > 0 ? row.maxScore : writingMax(found.item);
@@ -54,7 +56,7 @@ export async function gradeWriting(db: Db, attemptId: number, itemId: number, ma
       .set({ score: mark.score, maxScore: max, feedback, gradedAt: now, updatedAt: now })
       .where(and(eq(responses.attemptId, attemptId), eq(responses.itemId, itemId)));
     // The same function the result page uses, so the two cannot disagree.
-    const result = await buildAttemptResult(tx as unknown as Db, a);
+    const result = await buildAttemptResult(tx as unknown as Db, a, { loaded });
     await tx.update(attempts).set({ score: result.score, maxScore: result.max }).where(eq(attempts.id, attemptId));
     return { score: mark.score, max, pending: result.writing.pending, total: { score: result.score, max: result.max } };
   });

@@ -21,6 +21,13 @@ const CACHE_CONTROL = "private, max-age=3600";
  */
 const IMMUTABLE_CACHE_CONTROL = "private, max-age=31536000, immutable";
 
+/** Zero-copy view over a Node Buffer so cached audio/images are not copied on every response. */
+function bodyView(buf: Buffer): Uint8Array<ArrayBuffer> {
+  return buf.buffer instanceof ArrayBuffer
+    ? new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength)
+    : new Uint8Array(buf);
+}
+
 /** Does an If-None-Match header (a list, `*`, or weak validators) match this ETag? */
 function etagMatches(header: string | null, etag: string): boolean {
   if (!header) return false;
@@ -51,8 +58,14 @@ export async function GET(req: Request, ctx: RouteContext<"/api/assets/[...path]
     throw e;
   }
 
-  let allowed = await isAdmin();
-  if (!allowed && (await getCurrentStudent())) allowed = await studentCanReadAsset(await getDb(), key);
+  let allowed = false;
+  try {
+    allowed = await isAdmin();
+    if (!allowed && (await getCurrentStudent())) allowed = await studentCanReadAsset(await getDb(), key);
+  } catch (e) {
+    console.error(`asset auth failed: ${key}`, e);
+    return new Response("Service unavailable", { status: 503 });
+  }
   if (!allowed) return new Response("Unauthorized", { status: 401 });
 
   try {
@@ -72,9 +85,9 @@ export async function GET(req: Request, ctx: RouteContext<"/api/assets/[...path]
       const slice = data.subarray(range.start, range.end + 1);
       headers.set("Content-Range", `bytes ${range.start}-${range.end}/${data.length}`);
       headers.set("Content-Length", String(slice.length));
-      return new Response(new Uint8Array(slice), { status: 206, headers });
+      return new Response(bodyView(slice), { status: 206, headers });
     }
-    return new Response(new Uint8Array(data), { headers });
+    return new Response(bodyView(data), { headers });
   } catch (e) {
     // Only "no such asset" is a 404; a storage outage must not look like a missing file.
     if (e instanceof AssetNotFoundError) return new Response("Not found", { status: 404 });

@@ -2,7 +2,9 @@ import { randomBytes, scrypt as scryptCb, timingSafeEqual } from "node:crypto";
 import { promisify } from "node:util";
 import { asc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
+import { TtlCache } from "@/cache/ttl-cache";
 import type { Db } from "@/db";
+import { isPgErrorCode } from "@/db/errors";
 import { students } from "@/db/schema";
 
 const scrypt = promisify(scryptCb) as (pw: string, salt: Buffer, len: number) => Promise<Buffer>;
@@ -44,14 +46,39 @@ export type StudentSummary = {
 export const MAX_FAILED_LOGINS = 5;
 export const LOCK_MS = 15 * 60_000;
 
+export type ActiveStudent = { id: number; displayName: string; username: string };
+
+/**
+ * Short-lived per-Db cache for active student lookups (used on every student page,
+ * autosave, and `/api/assets/*` request). Mutations (`setStudentDisabled`) invalidate
+ * immediately so disabling a student still logs them out at once in this process.
+ */
+const ACTIVE_STUDENT_TTL_MS = 30_000;
+const activeStudentCaches = new WeakMap<Db, TtlCache<number, ActiveStudent | null>>();
+
+function activeStudentCache(db: Db): TtlCache<number, ActiveStudent | null> {
+  let c = activeStudentCaches.get(db);
+  if (!c) {
+    c = new TtlCache({ ttlMs: ACTIVE_STUDENT_TTL_MS, maxEntries: 500 });
+    activeStudentCaches.set(db, c);
+  }
+  return c;
+}
+
 export async function createStudent(db: Db, input: { username: string; displayName: string; password: string }): Promise<number> {
   const username = Username.parse(input.username);
   const displayName = DisplayName.parse(input.displayName);
   const passwordHash = await hashPassword(Password.parse(input.password));
   const existing = await db.select({ id: students.id }).from(students).where(eq(students.username, username));
   if (existing.length) throw new DuplicateUsernameError(`用户名 ${username} 已存在`);
-  const [row] = await db.insert(students).values({ username, displayName, passwordHash }).returning({ id: students.id });
-  return row.id;
+  try {
+    const [row] = await db.insert(students).values({ username, displayName, passwordHash }).returning({ id: students.id });
+    activeStudentCaches.get(db)?.delete(row.id);
+    return row.id;
+  } catch (e) {
+    if (isPgErrorCode(e, "23505")) throw new DuplicateUsernameError(`用户名 ${username} 已存在`);
+    throw e;
+  }
 }
 
 export async function listStudents(db: Db): Promise<StudentSummary[]> {
@@ -78,6 +105,7 @@ export async function setStudentPassword(db: Db, id: number, password: string): 
 
 export async function setStudentDisabled(db: Db, id: number, disabled: boolean): Promise<void> {
   await db.update(students).set({ disabled }).where(eq(students.id, id));
+  activeStudentCaches.get(db)?.delete(id);
 }
 
 /** Lets a locked student back in without changing the password. */
@@ -117,8 +145,13 @@ export async function authenticateStudent(db: Db, username: string, password: st
   return { ok: false, reason: "invalid" };
 }
 
-export async function getActiveStudent(db: Db, id: number): Promise<{ id: number; displayName: string; username: string } | null> {
-  const [row] = await db.select().from(students).where(eq(students.id, id));
-  if (!row || row.disabled) return null;
-  return { id: row.id, displayName: row.displayName, username: row.username };
+export function getActiveStudent(db: Db, id: number): Promise<ActiveStudent | null> {
+  return activeStudentCache(db).get(id, async () => {
+    const [row] = await db
+      .select({ id: students.id, displayName: students.displayName, username: students.username, disabled: students.disabled })
+      .from(students)
+      .where(eq(students.id, id));
+    if (!row || row.disabled) return null;
+    return Object.freeze({ id: row.id, displayName: row.displayName, username: row.username });
+  });
 }

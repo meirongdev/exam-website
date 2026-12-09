@@ -1,3 +1,4 @@
+import "server-only";
 import { and, asc, desc, eq, isNotNull, isNull, sql } from "drizzle-orm";
 import type { Db } from "@/db";
 import { attempts, responses, students } from "@/db/schema";
@@ -123,16 +124,27 @@ export type PaperResults = {
  * One row per student, including those who have not done the paper. Disabled students are only
  * listed when they have attempts, and never enter the statistics.
  */
-export async function listPaperResults(db: Db, paperId: number, now: Date): Promise<PaperResults> {
-  const { test, paper } = await loadPaper(db, paperId);
-  const paperItemIds = new Set(paper.parts.flatMap((p) => p.items.map((i) => i.id)));
-  const attemptRows = await db.select().from(attempts).where(eq(attempts.paperId, paperId));
-  const studentRows = await db
-    .select({ id: students.id, username: students.username, displayName: students.displayName, disabled: students.disabled })
-    .from(students)
-    .orderBy(asc(students.username));
+async function countPendingWritingForPaper(db: Db, paperId: number): Promise<Map<number, number>> {
+  const rows = await db
+    .select({ attemptId: responses.attemptId, n: sql<number>`count(*)::int` })
+    .from(responses)
+    .innerJoin(attempts, eq(attempts.id, responses.attemptId))
+    .where(and(eq(attempts.paperId, paperId), isNotNull(attempts.submittedAt), eq(responses.status, "manual"), isNull(responses.gradedAt)))
+    .groupBy(responses.attemptId);
+  return new Map(rows.map((r) => [r.attemptId, r.n]));
+}
 
-  const pending = await countPendingWriting(db, attemptRows.map((a) => a.id));
+export async function listPaperResults(db: Db, paperId: number, now: Date): Promise<PaperResults> {
+  const [{ test, paper }, attemptRows, studentRows, pending] = await Promise.all([
+    loadPaper(db, paperId),
+    db.select().from(attempts).where(eq(attempts.paperId, paperId)),
+    db
+      .select({ id: students.id, username: students.username, displayName: students.displayName, disabled: students.disabled })
+      .from(students)
+      .orderBy(asc(students.username)),
+    countPendingWritingForPaper(db, paperId),
+  ]);
+  const paperItemIds = new Set(paper.parts.flatMap((p) => p.items.map((i) => i.id)));
   const byStudent = new Map<number, AttemptBrief[]>();
   for (const a of attemptRows) {
     const list = byStudent.get(a.studentId) ?? [];
@@ -216,17 +228,24 @@ export type AttemptDetail = {
 
 export async function getAttemptDetail(db: Db, attemptId: number, now: Date): Promise<AttemptDetail> {
   const [a] = await db.select().from(attempts).where(eq(attempts.id, attemptId));
-  if (!a) throw new AttemptError("作答记录不存在");
-  const [student] = await db
-    .select({ id: students.id, username: students.username, displayName: students.displayName, disabled: students.disabled })
-    .from(students)
-    .where(eq(students.id, a.studentId));
-  if (!student) throw new AttemptError("作答记录不存在");
-  const { test, paper } = await loadPaper(db, a.paperId);
-  const paperItemIds = new Set(paper.parts.flatMap((p) => p.items.map((i) => i.id)));
+  if (!a) throw new AttemptError("作答记录不存在", "not_found");
 
-  const mine = await db.select().from(attempts).where(eq(attempts.studentId, a.studentId)).orderBy(desc(attempts.startedAt), desc(attempts.id));
-  const sameStudentSamePaper = mine.filter((x) => x.paperId === a.paperId);
+  const [[student], loaded, sameStudentSamePaper, rows] = await Promise.all([
+    db
+      .select({ id: students.id, username: students.username, displayName: students.displayName, disabled: students.disabled })
+      .from(students)
+      .where(eq(students.id, a.studentId)),
+    loadPaper(db, a.paperId),
+    db
+      .select()
+      .from(attempts)
+      .where(and(eq(attempts.studentId, a.studentId), eq(attempts.paperId, a.paperId)))
+      .orderBy(desc(attempts.startedAt), desc(attempts.id)),
+    db.select().from(responses).where(eq(responses.attemptId, a.id)),
+  ]);
+  if (!student) throw new AttemptError("作答记录不存在", "not_found");
+  const { test, paper } = loaded;
+  const paperItemIds = new Set(paper.parts.flatMap((p) => p.items.map((i) => i.id)));
   const pending = await countPendingWriting(db, sameStudentSamePaper.map((x) => x.id));
   const siblings = sameStudentSamePaper.map((x) => brief(x, paperItemIds, now, pending.get(x.id) ?? 0));
 
@@ -234,11 +253,11 @@ export async function getAttemptDetail(db: Db, attemptId: number, now: Date): Pr
   let result: AttemptResult | null = null;
   let saved: SavedAnswer[] = [];
   if (a.submittedAt) {
-    result = await buildAttemptResult(db, a);
+    result = await buildAttemptResult(db, a, { loaded, rows });
   } else {
-    const rows = await db.select().from(responses).where(eq(responses.attemptId, a.id));
+    const byItem = new Map(rows.map((r) => [r.itemId, r]));
     saved = itemsInScope(paper, a.itemIds).map(({ item, part }) => {
-      const value = rows.find((r) => r.itemId === item.id)?.value ?? null;
+      const value = byItem.get(item.id)?.value ?? null;
       return { itemId: item.id, number: item.number, part: part.number, type: item.prompt.type, stem: stemOf(item, part), value, yourAnswer: displayValue(item, part, value) };
     });
   }

@@ -56,12 +56,14 @@ function reasonOf(e: unknown, answer: string): string {
 export async function processOne(db: Db, client: LlmClient, clock: () => Date = () => new Date()): Promise<boolean> {
   const row = await claimNext(db, clock());
   if (!row) return false;
-  const loaded = await loadDraftInput(db, row);
-  if (loaded.kind === "skip") {
-    await dropDraft(db, row);
-    return true;
-  }
+  let answerForRedaction = "";
   try {
+    const loaded = await loadDraftInput(db, row);
+    if (loaded.kind === "skip") {
+      await dropDraft(db, row);
+      return true;
+    }
+    answerForRedaction = loaded.input.answer;
     const out = await client.parse(DraftOutput, MARK_SYSTEM, draftRequest(loaded.input), { reasoningEffort: "none", maxTokens: MARK_MAX_TOKENS });
     await finishDraft(
       db,
@@ -78,7 +80,7 @@ export async function processOne(db: Db, client: LlmClient, clock: () => Date = 
       clock(),
     );
   } catch (e) {
-    await failDraft(db, row, reasonOf(e, loaded.input.answer), clock());
+    await failDraft(db, row, reasonOf(e, answerForRedaction), clock());
   }
   return true;
 }

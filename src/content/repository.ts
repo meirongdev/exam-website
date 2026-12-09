@@ -3,11 +3,12 @@ import type { Db } from "@/db";
 import { assets, items, papers, parts, tests } from "@/db/schema";
 import { z } from "zod";
 import { invalidateContent } from "./cache";
-import { Item as ItemSchema, MAX_AUDIO_PLAYS, PartExample, Stimulus as StimulusSchema, type Stimulus, type AnswerKey, type AnswerSource, type Item, type ItemPrompt, type Paper, type PaperKind, type Part, type TestDocument } from "@/schema/content";
+import { Item as ItemSchema, MAX_AUDIO_PLAYS, PartExample, Stimulus as StimulusSchema, type Stimulus, type AnswerKey, type AnswerSource, type ItemPrompt, type PaperKind, type TestDocument } from "@/schema/content";
+import type { ItemRow, LoadedPaper, PageAsset, PaperRow, PartRow, TestRow, TestSummary } from "./types";
+
+export type { ItemRow, LoadedPaper, PageAsset, PaperRow, PartRow, TestRow, TestSummary };
 
 export class TestExistsError extends Error {}
-
-export type PageAsset = { page: number; path: string; width: number; height: number };
 
 export async function testSlugExists(db: Db, slug: string): Promise<boolean> {
   const rows = await db.select({ id: tests.id }).from(tests).where(eq(tests.slug, slug));
@@ -73,46 +74,92 @@ export async function insertTestDocument(db: Db, doc: TestDocument, pages: PageA
 // Read models (content plus DB ids, for the admin editor)
 // ---------------------------------------------------------------------------
 
-export type ItemRow = Item & { id: number };
-export type PartRow = Omit<Part, "items"> & { id: number; items: ItemRow[] };
-export type PaperRow = Omit<Paper, "parts"> & {
-  id: number;
-  status: "draft" | "published";
-  publishedAt: Date | null;
-  parts: PartRow[];
-};
-export type TestRow = {
-  id: number;
-  slug: string;
-  title: string;
-  pageCount: number;
-  pages: PageAsset[];
-  papers: PaperRow[];
-};
+function assembleParts(
+  partRows: (typeof parts.$inferSelect)[],
+  itemRows: (typeof items.$inferSelect)[],
+): PartRow[] {
+  const itemsByPart = new Map<number, ItemRow[]>();
+  for (const i of itemRows) {
+    let list = itemsByPart.get(i.partId);
+    if (!list) {
+      list = [];
+      itemsByPart.set(i.partId, list);
+    }
+    list.push({
+      id: i.id,
+      number: i.number,
+      prompt: i.prompt,
+      answer: i.answer,
+      answerSource: i.answerSource,
+      points: i.points,
+      needsReview: i.needsReview,
+      reviewNote: i.reviewNote,
+      sourcePage: i.sourcePage,
+      explanation: i.explanation,
+    });
+  }
+  return partRows.map((pt) => ({
+    id: pt.id,
+    number: pt.number,
+    instructions: pt.instructions,
+    context: pt.context,
+    sourcePages: pt.sourcePages,
+    stimulus: pt.stimulus,
+    example: pt.example,
+    audioAsset: pt.audioAsset,
+    audioPlays: pt.audioPlays,
+    items: itemsByPart.get(pt.id) ?? [],
+  }));
+}
 
 export async function listTests(db: Db) {
-  const rows = await db.select().from(tests).orderBy(asc(tests.id));
-  const pp = await db.select().from(papers);
-  return rows.map((t) => ({ ...t, papers: pp.filter((p) => p.testId === t.id) }));
+  const [rows, pp] = await Promise.all([
+    db.select().from(tests).orderBy(asc(tests.id)),
+    db.select().from(papers).orderBy(asc(papers.id)),
+  ]);
+  const papersByTest = new Map<number, (typeof papers.$inferSelect)[]>();
+  for (const p of pp) {
+    let list = papersByTest.get(p.testId);
+    if (!list) {
+      list = [];
+      papersByTest.set(p.testId, list);
+    }
+    list.push(p);
+  }
+  return rows.map((t) => ({ ...t, papers: papersByTest.get(t.id) ?? [] }));
 }
 
 export async function loadTest(db: Db, testId: number): Promise<TestRow | null> {
-  const [test] = await db.select().from(tests).where(eq(tests.id, testId));
+  const [[test], pageRows, paperRows, partRows, itemRows] = await Promise.all([
+    db.select().from(tests).where(eq(tests.id, testId)),
+    db.select().from(assets).where(and(eq(assets.testId, testId), eq(assets.kind, "page"))).orderBy(asc(assets.page)),
+    db.select().from(papers).where(eq(papers.testId, testId)).orderBy(asc(papers.id)),
+    db
+      .select({ part: parts })
+      .from(parts)
+      .innerJoin(papers, eq(parts.paperId, papers.id))
+      .where(eq(papers.testId, testId))
+      .orderBy(asc(parts.number)),
+    db
+      .select({ item: items })
+      .from(items)
+      .innerJoin(parts, eq(items.partId, parts.id))
+      .innerJoin(papers, eq(parts.paperId, papers.id))
+      .where(eq(papers.testId, testId))
+      .orderBy(asc(items.number)),
+  ]);
   if (!test) return null;
-  const pageRows = await db
-    .select()
-    .from(assets)
-    .where(and(eq(assets.testId, testId), eq(assets.kind, "page")))
-    .orderBy(asc(assets.page));
-  const paperRows = await db.select().from(papers).where(eq(papers.testId, testId)).orderBy(asc(papers.id));
-  const paperIds = paperRows.map((p) => p.id);
-  const partRows = paperIds.length
-    ? await db.select().from(parts).where(inArray(parts.paperId, paperIds)).orderBy(asc(parts.number))
-    : [];
-  const partIds = partRows.map((p) => p.id);
-  const itemRows = partIds.length
-    ? await db.select().from(items).where(inArray(items.partId, partIds)).orderBy(asc(items.number))
-    : [];
+
+  const partsByPaper = new Map<number, (typeof parts.$inferSelect)[]>();
+  for (const { part } of partRows) {
+    let list = partsByPaper.get(part.paperId);
+    if (!list) {
+      list = [];
+      partsByPaper.set(part.paperId, list);
+    }
+    list.push(part);
+  }
+  const allItems = itemRows.map((r) => r.item);
 
   return {
     id: test.id,
@@ -126,35 +173,73 @@ export async function loadTest(db: Db, testId: number): Promise<TestRow | null> 
       durationMin: p.durationMin,
       status: p.status,
       publishedAt: p.publishedAt,
-      parts: partRows
-        .filter((pt) => pt.paperId === p.id)
-        .map((pt) => ({
-          id: pt.id,
-          number: pt.number,
-          instructions: pt.instructions,
-          context: pt.context,
-          sourcePages: pt.sourcePages,
-          stimulus: pt.stimulus,
-          example: pt.example,
-          audioAsset: pt.audioAsset,
-          audioPlays: pt.audioPlays,
-          items: itemRows
-            .filter((i) => i.partId === pt.id)
-            .map((i) => ({
-              id: i.id,
-              number: i.number,
-              prompt: i.prompt,
-              answer: i.answer,
-              answerSource: i.answerSource,
-              points: i.points,
-              needsReview: i.needsReview,
-              reviewNote: i.reviewNote,
-              sourcePage: i.sourcePage,
-              explanation: i.explanation,
-            })),
-        })),
+      parts: assembleParts(partsByPaper.get(p.id) ?? [], allItems),
     })),
   };
+}
+
+/** Loads one paper with its parts, items, and parent test metadata (no page scans or sibling papers). */
+export async function loadSinglePaper(db: Db, paperId: number): Promise<LoadedPaper | null> {
+  const [[row], partRows, itemRows] = await Promise.all([
+    db
+      .select({ paper: papers, testId: tests.id, testSlug: tests.slug, testTitle: tests.title })
+      .from(papers)
+      .innerJoin(tests, eq(papers.testId, tests.id))
+      .where(eq(papers.id, paperId)),
+    db.select().from(parts).where(eq(parts.paperId, paperId)).orderBy(asc(parts.number)),
+    db
+      .select({ item: items })
+      .from(items)
+      .innerJoin(parts, eq(items.partId, parts.id))
+      .where(eq(parts.paperId, paperId))
+      .orderBy(asc(items.number)),
+  ]);
+  if (!row) return null;
+  return {
+    test: { id: row.testId, slug: row.testSlug, title: row.testTitle },
+    paper: {
+      id: row.paper.id,
+      kind: row.paper.kind,
+      durationMin: row.paper.durationMin,
+      status: row.paper.status,
+      publishedAt: row.paper.publishedAt,
+      parts: assembleParts(partRows, itemRows.map((r) => r.item)),
+    },
+  };
+}
+
+export async function loadTestPages(db: Db, testId: number): Promise<PageAsset[]> {
+  const rows = await db
+    .select()
+    .from(assets)
+    .where(and(eq(assets.testId, testId), eq(assets.kind, "page")))
+    .orderBy(asc(assets.page));
+  return rows.map((p) => ({ page: p.page!, path: p.path, width: p.width!, height: p.height! }));
+}
+
+export async function getItemEditContext(db: Db, itemId: number) {
+  const [r] = await db
+    .select({
+      item: items,
+      paperStatus: papers.status,
+      testId: tests.id,
+      testSlug: tests.slug,
+    })
+    .from(items)
+    .innerJoin(parts, eq(items.partId, parts.id))
+    .innerJoin(papers, eq(parts.paperId, papers.id))
+    .innerJoin(tests, eq(papers.testId, tests.id))
+    .where(eq(items.id, itemId));
+  return r ?? null;
+}
+
+export async function getPartPaperStatus(db: Db, partId: number): Promise<"draft" | "published" | null> {
+  const [r] = await db
+    .select({ status: papers.status })
+    .from(parts)
+    .innerJoin(papers, eq(parts.paperId, papers.id))
+    .where(eq(parts.id, partId));
+  return r?.status ?? null;
 }
 
 export function findPaper(test: TestRow, kind: PaperKind): PaperRow | undefined {
@@ -255,34 +340,10 @@ export async function setPartAudios(db: Db, updates: PartAudio[]): Promise<void>
   invalidateContent(db);
 }
 
-export async function getPartTestId(db: Db, partId: number): Promise<number | null> {
-  const [r] = await db
-    .select({ testId: papers.testId })
-    .from(parts)
-    .innerJoin(papers, eq(parts.paperId, papers.id))
-    .where(eq(parts.id, partId));
-  return r?.testId ?? null;
-}
-
 export async function setPaperStatus(db: Db, paperId: number, status: "draft" | "published") {
   await db
     .update(papers)
     .set({ status, publishedAt: status === "published" ? new Date() : null })
     .where(eq(papers.id, paperId));
   invalidateContent(db);
-}
-
-export async function getPaperTestId(db: Db, paperId: number): Promise<number | null> {
-  const [p] = await db.select({ testId: papers.testId }).from(papers).where(eq(papers.id, paperId));
-  return p?.testId ?? null;
-}
-
-export async function getItemTestId(db: Db, itemId: number): Promise<number | null> {
-  const [r] = await db
-    .select({ testId: papers.testId })
-    .from(items)
-    .innerJoin(parts, eq(items.partId, parts.id))
-    .innerJoin(papers, eq(parts.paperId, papers.id))
-    .where(eq(items.id, itemId));
-  return r?.testId ?? null;
 }

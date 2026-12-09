@@ -5,14 +5,15 @@ import { Suspense } from "react";
 import { requireStudent } from "@/auth/student";
 import { AttemptError, getAttemptState } from "@/attempts/service";
 import { getDb } from "@/db";
+import { parsePgId } from "@/lib/params";
 import { Player } from "@/features/student/Player";
 
 export const metadata: Metadata = { title: "作答" };
 
 async function Attempt({ params }: Pick<PageProps<"/attempts/[attemptId]">, "params">) {
   const me = await requireStudent();
-  const id = Number((await params).attemptId);
-  if (!Number.isInteger(id)) notFound();
+  const id = parsePgId((await params).attemptId);
+  if (id == null) notFound();
   await io();
   const now = new Date();
   let state;

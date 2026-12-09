@@ -10,6 +10,7 @@ import { requireAdmin } from "@/auth/admin";
 import { getAttemptDetail, type AttemptBrief } from "@/attempts/admin-results";
 import { AttemptError } from "@/attempts/service";
 import { getDb } from "@/db";
+import { parsePgId } from "@/lib/params";
 import { AutoRefresh } from "@/features/admin/AutoRefresh";
 import { GradeWritingForm } from "@/features/admin/GradeWritingForm";
 import { PageHelp } from "@/features/admin/help/PageHelp";
@@ -27,8 +28,8 @@ function briefLine(a: AttemptBrief): string {
 
 async function Detail({ params }: Pick<PageProps<"/admin/attempts/[attemptId]">, "params">) {
   await requireAdmin();
-  const id = Number((await params).attemptId);
-  if (!Number.isInteger(id)) notFound();
+  const id = parsePgId((await params).attemptId);
+  if (id == null) notFound();
   await io(); // whether an exam has expired reads the clock
   const db = await getDb();
   let d;

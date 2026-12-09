@@ -70,16 +70,20 @@ export const items = pgTable(
 );
 
 /** Rendered source pages and other files belonging to a test. */
-export const assets = pgTable("assets", {
-  id: serial("id").primaryKey(),
-  testId: integer("test_id").notNull().references(() => tests.id, { onDelete: "cascade" }),
-  kind: text("kind").$type<"page" | "audio">().notNull(),
-  /** Path relative to ASSETS_DIR. */
-  path: text("path").notNull(),
-  page: integer("page"),
-  width: integer("width"),
-  height: integer("height"),
-});
+export const assets = pgTable(
+  "assets",
+  {
+    id: serial("id").primaryKey(),
+    testId: integer("test_id").notNull().references(() => tests.id, { onDelete: "cascade" }),
+    kind: text("kind").$type<"page" | "audio">().notNull(),
+    /** Path relative to ASSETS_DIR. */
+    path: text("path").notNull(),
+    page: integer("page"),
+    width: integer("width"),
+    height: integer("height"),
+  },
+  (t) => [index("assets_test_kind").on(t.testId, t.kind)],
+);
 
 // ---------------------------------------------------------------------------
 // Students and attempts (M2)
@@ -121,6 +125,8 @@ export const attempts = pgTable(
   (t) => [
     // At most one unsubmitted exam per student and paper, so a second tab cannot restart the clock.
     uniqueIndex("attempts_one_open_exam").on(t.studentId, t.paperId).where(sql`${t.mode} = 'exam' and ${t.submittedAt} is null`),
+    index("attempts_student_paper").on(t.studentId, t.paperId, t.startedAt),
+    index("attempts_paper_id").on(t.paperId),
   ],
 );
 
@@ -147,7 +153,10 @@ export const responses = pgTable(
     gradedAt: timestamp("graded_at", { withTimezone: true }),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [primaryKey({ columns: [t.attemptId, t.itemId] })],
+  (t) => [
+    primaryKey({ columns: [t.attemptId, t.itemId] }),
+    index("responses_manual_ungraded").on(t.attemptId).where(sql`${t.status} = 'manual' and ${t.gradedAt} is null`),
+  ],
 );
 
 export type AiDraftStatus = "pending" | "running" | "done" | "failed";

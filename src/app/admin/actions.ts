@@ -1,45 +1,44 @@
 "use server";
 
-import { refresh } from "next/cache";
-import { redirect } from "next/navigation";
+import { redirect, unstable_rethrow } from "next/navigation";
 import { z } from "zod";
 import { aiMarkingEnabled } from "@/ai-marking/config";
 import { requestDraft } from "@/ai-marking/request";
 import { kickAiMarking } from "@/ai-marking/runtime";
-import { checkPassword, endSession, requireAdmin, startSession } from "@/auth/admin";
+import { checkPassword, endSession, startSession } from "@/auth/admin";
 import { publishBlockers } from "@/content/checks";
 import { cropAssetPath, promptCrops, renderCrop } from "@/content/crops";
 import {
-  getItemTestId,
-  getPartTestId,
-  getPaperTestId,
-  loadTest,
+  getItemEditContext,
+  getPartPaperStatus,
+  loadSinglePaper,
+  loadTestPages,
   setPaperStatus,
   updateItem,
   updatePart,
 } from "@/content/repository";
-import { getDb } from "@/db";
-import { AttemptError } from "@/attempts/errors";
 import { gradeWriting, MAX_FEEDBACK_LENGTH } from "@/attempts/grade-writing";
-import { createStudent, DuplicateUsernameError, setStudentDisabled, setStudentPassword, unlockStudent } from "@/attempts/students";
+import { createStudent, setStudentDisabled, setStudentPassword, unlockStudent } from "@/attempts/students";
+import { adminAction, type ActionResult } from "@/lib/action";
 import { AnswerKey, ItemPrompt, PartExample, Stimulus } from "@/schema/content";
 
-export type ActionResult = { ok: true; message?: string } | { ok: false; error: string };
-
-function errorMessage(e: unknown): string {
-  if (e instanceof z.ZodError) return e.issues.map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`).join("; ");
-  return e instanceof Error ? e.message : String(e);
-}
+export type { ActionResult };
 
 // ---------------------------------------------------------------------------
 // Session
 // ---------------------------------------------------------------------------
 
 export async function login(_prev: ActionResult | null, form: FormData): Promise<ActionResult> {
-  if (!process.env.ADMIN_PASSWORD) return { ok: false, error: "服务器未设置 ADMIN_PASSWORD" };
-  if (!checkPassword(String(form.get("password") ?? ""))) return { ok: false, error: "密码错误" };
-  await startSession();
-  redirect("/admin");
+  if (!process.env.ADMIN_PASSWORD) return { ok: false, error: "服务器未设置 ADMIN_PASSWORD", retryable: false };
+  try {
+    if (!checkPassword(String(form.get("password") ?? ""))) return { ok: false, error: "密码错误", retryable: false };
+    await startSession();
+    redirect("/admin");
+  } catch (e) {
+    unstable_rethrow(e);
+    console.error("[adminLogin] unexpected error", e);
+    return { ok: false, error: e instanceof Error ? e.message : "出错了，请稍后再试", retryable: true };
+  }
 }
 
 export async function logout(): Promise<void> {
@@ -63,39 +62,36 @@ const SaveItemInput = z.object({
 export type SaveItemInput = z.input<typeof SaveItemInput>;
 
 export async function saveItem(itemId: number, input: SaveItemInput): Promise<ActionResult> {
-  await requireAdmin();
-  try {
-    const data = SaveItemInput.parse(input);
-    const db = await getDb();
-    const testId = await getItemTestId(db, itemId);
-    if (testId == null) return { ok: false, error: "题目不存在" };
-    const test = (await loadTest(db, testId))!;
-    const current = test.papers.flatMap((p) => p.parts.flatMap((pt) => pt.items)).find((i) => i.id === itemId)!;
-    const paper = test.papers.find((p) => p.parts.some((pt) => pt.items.some((i) => i.id === itemId)))!;
-    if (paper.status === "published") return { ok: false, error: "已发布的试卷不能修改，请先取消发布" };
+  return adminAction(
+    async (db) => {
+      const data = SaveItemInput.parse(input);
+      const ctx = await getItemEditContext(db, itemId);
+      if (!ctx) return { ok: false, error: "题目不存在" };
+      if (ctx.paperStatus === "published") return { ok: false, error: "已发布的试卷不能修改，请先取消发布" };
 
-    // Re-render any picture crop whose box changed.
-    for (const c of promptCrops(data.prompt)) {
-      if (c.asset !== cropAssetPath(test.slug, c)) await renderCrop(test.slug, test.pages, c);
-    }
+      // Re-render any picture crop whose box changed (only load page metadata when needed).
+      const changedCrops = promptCrops(data.prompt).filter((c) => c.asset !== cropAssetPath(ctx.testSlug, c));
+      if (changedCrops.length > 0) {
+        const pages = await loadTestPages(db, ctx.testId);
+        for (const c of changedCrops) await renderCrop(ctx.testSlug, pages, c);
+      }
 
-    const answerChanged = JSON.stringify(data.answer) !== JSON.stringify(current.answer);
-    const answerSource =
-      data.answer == null ? null : data.confirm || answerChanged ? ("admin" as const) : current.answerSource;
+      const answerChanged = JSON.stringify(data.answer) !== JSON.stringify(ctx.item.answer);
+      const answerSource =
+        data.answer == null ? null : data.confirm || answerChanged ? ("admin" as const) : ctx.item.answerSource;
 
-    await updateItem(db, itemId, {
-      prompt: data.prompt,
-      answer: data.answer,
-      answerSource,
-      needsReview: data.needsReview,
-      reviewNote: data.reviewNote?.trim() || null,
-      explanation: data.explanation?.trim() || null,
-    });
-    refresh();
-    return { ok: true, message: answerSource === "admin" && (data.confirm || answerChanged) ? "已保存并确认答案" : "已保存" };
-  } catch (e) {
-    return { ok: false, error: errorMessage(e) };
-  }
+      await updateItem(db, itemId, {
+        prompt: data.prompt,
+        answer: data.answer,
+        answerSource,
+        needsReview: data.needsReview,
+        reviewNote: data.reviewNote?.trim() || null,
+        explanation: data.explanation?.trim() || null,
+      });
+      return answerSource === "admin" && (data.confirm || answerChanged) ? "已保存并确认答案" : "已保存";
+    },
+    { refresh: true, showZodPath: true },
+  );
 }
 
 const SavePartInput = z.object({
@@ -106,42 +102,41 @@ const SavePartInput = z.object({
 });
 
 export async function savePart(partId: number, input: z.input<typeof SavePartInput>): Promise<ActionResult> {
-  await requireAdmin();
-  try {
-    const data = SavePartInput.parse(input);
-    const db = await getDb();
-    const testId = await getPartTestId(db, partId);
-    if (testId == null) return { ok: false, error: "Part 不存在" };
-    const test = (await loadTest(db, testId))!;
-    const paper = test.papers.find((p) => p.parts.some((pt) => pt.id === partId))!;
-    if (paper.status === "published") return { ok: false, error: "已发布的试卷不能修改，请先取消发布" };
-    await updatePart(db, partId, data);
-    refresh();
-    return { ok: true, message: "已保存" };
-  } catch (e) {
-    return { ok: false, error: errorMessage(e) };
-  }
+  return adminAction(
+    async (db) => {
+      const data = SavePartInput.parse(input);
+      const status = await getPartPaperStatus(db, partId);
+      if (status == null) return { ok: false, error: "Part 不存在" };
+      if (status === "published") return { ok: false, error: "已发布的试卷不能修改，请先取消发布" };
+      await updatePart(db, partId, data);
+      return "已保存";
+    },
+    { refresh: true, showZodPath: true },
+  );
 }
 
 export async function publishPaper(paperId: number): Promise<ActionResult> {
-  await requireAdmin();
-  const db = await getDb();
-  const testId = await getPaperTestId(db, paperId);
-  if (testId == null) return { ok: false, error: "试卷不存在" };
-  const paper = (await loadTest(db, testId))!.papers.find((p) => p.id === paperId)!;
-  const blockers = publishBlockers(paper);
-  if (blockers.length) return { ok: false, error: `还有 ${blockers.length} 个问题未解决，不能发布` };
-  await setPaperStatus(db, paperId, "published");
-  refresh();
-  return { ok: true, message: "已发布" };
+  return adminAction(
+    async (db) => {
+      const loaded = await loadSinglePaper(db, paperId);
+      if (!loaded) return { ok: false, error: "试卷不存在" };
+      const blockers = publishBlockers(loaded.paper);
+      if (blockers.length) return { ok: false, error: `还有 ${blockers.length} 个问题未解决，不能发布` };
+      await setPaperStatus(db, paperId, "published");
+      return "已发布";
+    },
+    { refresh: true },
+  );
 }
 
 export async function unpublishPaper(paperId: number): Promise<ActionResult> {
-  await requireAdmin();
-  const db = await getDb();
-  await setPaperStatus(db, paperId, "draft");
-  refresh();
-  return { ok: true, message: "已取消发布" };
+  return adminAction(
+    async (db) => {
+      await setPaperStatus(db, paperId, "draft");
+      return "已取消发布";
+    },
+    { refresh: true },
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -149,45 +144,44 @@ export async function unpublishPaper(paperId: number): Promise<ActionResult> {
 // ---------------------------------------------------------------------------
 
 export async function createStudentAction(_prev: ActionResult | null, form: FormData): Promise<ActionResult> {
-  await requireAdmin();
-  try {
-    await createStudent(await getDb(), {
-      username: String(form.get("username") ?? ""),
-      displayName: String(form.get("displayName") ?? ""),
-      password: String(form.get("password") ?? ""),
-    });
-    refresh();
-    return { ok: true, message: "已创建" };
-  } catch (e) {
-    if (e instanceof DuplicateUsernameError) return { ok: false, error: e.message };
-    if (e instanceof z.ZodError) return { ok: false, error: e.issues.map((i) => i.message).join("；") };
-    return { ok: false, error: errorMessage(e) };
-  }
+  return adminAction(
+    async (db) => {
+      await createStudent(db, {
+        username: String(form.get("username") ?? ""),
+        displayName: String(form.get("displayName") ?? ""),
+        password: String(form.get("password") ?? ""),
+      });
+      return "已创建";
+    },
+    { refresh: true },
+  );
 }
 
 export async function resetStudentPasswordAction(studentId: number, password: string): Promise<ActionResult> {
-  await requireAdmin();
-  try {
-    await setStudentPassword(await getDb(), studentId, password);
-    return { ok: true, message: "密码已重置" };
-  } catch (e) {
-    if (e instanceof z.ZodError) return { ok: false, error: e.issues.map((i) => i.message).join("；") };
-    return { ok: false, error: errorMessage(e) };
-  }
+  return adminAction(async (db) => {
+    await setStudentPassword(db, studentId, password);
+    return "密码已重置";
+  });
 }
 
 export async function unlockStudentAction(studentId: number): Promise<ActionResult> {
-  await requireAdmin();
-  await unlockStudent(await getDb(), studentId);
-  refresh();
-  return { ok: true, message: "已解除锁定" };
+  return adminAction(
+    async (db) => {
+      await unlockStudent(db, studentId);
+      return "已解除锁定";
+    },
+    { refresh: true },
+  );
 }
 
 export async function setStudentDisabledAction(studentId: number, disabled: boolean): Promise<ActionResult> {
-  await requireAdmin();
-  await setStudentDisabled(await getDb(), studentId, disabled);
-  refresh();
-  return { ok: true, message: disabled ? "已停用" : "已启用" };
+  return adminAction(
+    async (db) => {
+      await setStudentDisabled(db, studentId, disabled);
+      return disabled ? "已停用" : "已启用";
+    },
+    { refresh: true },
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -201,34 +195,26 @@ const WritingMarkInput = z.object({
 
 /** Marks one writing item of a submitted attempt. The range of the score is checked against the item's maximum in `gradeWriting`. */
 export async function gradeWritingAction(attemptId: number, itemId: number, input: z.input<typeof WritingMarkInput>): Promise<ActionResult> {
-  await requireAdmin();
-  try {
-    const mark = WritingMarkInput.parse(input);
-    const r = await gradeWriting(await getDb(), attemptId, itemId, mark, new Date());
-    refresh();
-    return {
-      ok: true,
-      message: r.pending > 0 ? `已保存 ${r.score}/${r.max}，还有 ${r.pending} 道写作题未批改` : `已保存 ${r.score}/${r.max}，总分 ${r.total.score}/${r.total.max}`,
-    };
-  } catch (e) {
-    if (e instanceof AttemptError) return { ok: false, error: e.message };
-    if (e instanceof z.ZodError) return { ok: false, error: e.issues.map((i) => i.message).join("；") };
-    return { ok: false, error: errorMessage(e) };
-  }
+  return adminAction(
+    async (db, now) => {
+      const mark = WritingMarkInput.parse(input);
+      const r = await gradeWriting(db, attemptId, itemId, mark, now);
+      return r.pending > 0 ? `已保存 ${r.score}/${r.max}，还有 ${r.pending} 道写作题未批改` : `已保存 ${r.score}/${r.max}，总分 ${r.total.score}/${r.total.max}`;
+    },
+    { refresh: true },
+  );
 }
 
 /** Queues (or re-queues) the AI draft for one writing answer. Only ever a draft: the teacher's mark is what counts. */
 export async function requestAiDraftAction(attemptId: number, itemId: number): Promise<ActionResult> {
-  await requireAdmin();
-  try {
-    if (!aiMarkingEnabled()) return { ok: false, error: "AI 预批没有启用" };
-    const ids = z.object({ attemptId: z.number().int(), itemId: z.number().int() }).parse({ attemptId, itemId });
-    await requestDraft(await getDb(), ids, new Date());
-    kickAiMarking();
-    refresh();
-    return { ok: true, message: "已加入队列" };
-  } catch (e) {
-    if (e instanceof AttemptError) return { ok: false, error: e.message };
-    return { ok: false, error: errorMessage(e) };
-  }
+  return adminAction(
+    async (db, now) => {
+      if (!aiMarkingEnabled()) return { ok: false, error: "AI 预批没有启用" };
+      const ids = z.object({ attemptId: z.number().int(), itemId: z.number().int() }).parse({ attemptId, itemId });
+      await requestDraft(db, ids, now);
+      kickAiMarking();
+      return "已加入队列";
+    },
+    { refresh: true, showZodPath: true },
+  );
 }

@@ -32,17 +32,35 @@
 
 ## 待发布
 
-状态：空。下一版是第 6 版。
+状态：准备中。下一版是第 6 版。
 
 ### 变更
 
+- **数据库与服务端性能优化**：
+  - 交卷（`submitAttempt`）和练习检查（`checkItems`）改为单条批量 `INSERT ... ON CONFLICT DO UPDATE`，交卷写入包在同一事务内；自动保存（`saveResponse`）在更新答案时通过带条件的 `ON CONFLICT DO UPDATE ... WHERE checked = false` 原子合并查改。
+  - 新增精简的单卷查询 `loadSinglePaper`（并行查卷头/Part/Item，不加载整页扫描 `assets` 与兄弟卷）；去除 `getAttemptDetail` 与 `gradeWriting` 中的重复 `loadPaper` 查询；`listPublishedPapers` 的已发布试卷元数据与题数进进程内共享缓存（仅含学生安全元数据，变更时随 `invalidateContent` 立即失效）；管理后台首页和成绩页独立查询改为 `Promise.all` 并行。
+  - `getActiveStudent` 增加按 `Db` 隔离的短 TTL 进程内缓存（30 秒，`setStudentDisabled` 立即失效，保持停用即时踢出），`getCurrentStudent` 增加 `React.cache` 单次渲染去重。
+  - `/api/assets/*` 响应体改为零拷贝 `Uint8Array` 视图，避免每次请求整块拷贝缓存中的图片/音频字节。
+- **前端答题页性能优化与拆分**：
+  - 将 824 行 `Player.tsx` 拆分为 `ExamTimer.tsx`、`useAutosave.ts`、`QuestionViews.tsx`、`ReviewDialog.tsx` 与精简后的 `Player.tsx`；倒计时状态收敛到独立 `ExamTimer` 内，消除考试模式下每秒全树重渲染和每次按键重建定时器的问题；`Passage` 缓存已解析的 Markdown 子树。
+
 ### 数据库迁移
+
+`0007_performance_indexes`：新增 4 条纯增量索引（`assets_test_kind`、`attempts_student_paper`、`attempts_paper_id`、以及 `responses_manual_ungraded` 部分索引）。向后兼容，旧镜像不受影响；部署前需先执行 `pnpm db:migrate`。
 
 ### 部署步骤（按顺序）
 
+1. 推送 `main`，确认 `ci` 与 `image` 工作流通过。
+2. **[集群]** 对线上 `exam` 库执行 `pnpm db:migrate`（用 Vault 动态凭据 `database/creds/exam`，迁完按 `lease_id` 吊销租约），回读确认迁移记录到 8 条且 4 条新索引存在。
+3. **[集群]** homelab 仓库把 `exam-website.yaml` 的镜像 pin 换成新版本的多架构 index digest，push 等 ArgoCD 同步；没有新环境变量，不改清单其他字段。
+
 ### 验证
 
+待部署后填写。
+
 ### 回滚
+
+`git revert` homelab 换镜像 pin 的提交即可回到第 5 版。迁移 `0007` 只增加索引，旧镜像兼容，不需要回滚数据库。
 
 ### 已知遗留
 

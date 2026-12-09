@@ -1,10 +1,11 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { Suspense } from "react";
 import { requireStudent } from "@/auth/student";
 import { AttemptError, getAttemptResult } from "@/attempts/service";
 import { getDb } from "@/db";
+import { parsePgId } from "@/lib/params";
 import { ClearPending } from "@/features/student/ClearPending";
 import { ItemResultList, ScoreCard } from "@/features/results/AttemptResultView";
 import { t } from "@/features/student/copy";
@@ -14,13 +15,16 @@ export const metadata: Metadata = { title: "成绩" };
 
 async function Result({ params }: Pick<PageProps<"/attempts/[attemptId]/result">, "params">) {
   const me = await requireStudent();
-  const id = Number((await params).attemptId);
-  if (!Number.isInteger(id)) notFound();
+  const id = parsePgId((await params).attemptId);
+  if (id == null) notFound();
   let r;
   try {
     r = await getAttemptResult(await getDb(), me.id, id);
   } catch (e) {
-    if (e instanceof AttemptError) notFound();
+    if (e instanceof AttemptError) {
+      if (e.code === "not_submitted") redirect(`/attempts/${id}`);
+      notFound();
+    }
     throw e;
   }
   const wrong = r.counts.incorrect + r.counts.unanswered;

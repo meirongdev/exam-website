@@ -6,6 +6,7 @@ import { requireAdmin } from "@/auth/admin";
 import { publishBlockers } from "@/content/checks";
 import { loadTest, type PartRow, type TestRow } from "@/content/repository";
 import { getDb } from "@/db";
+import { parsePgId } from "@/lib/params";
 import { AssetImage, assetUrl } from "@/components/AssetImage";
 import { ExamMarkdown } from "@/components/ExamMarkdown";
 import { PageHelp } from "@/features/admin/help/PageHelp";
@@ -106,8 +107,10 @@ function PartSection({ test, part, locked }: { test: TestRow; part: PartRow; loc
 async function Editor({ params, searchParams }: Pick<PageProps<"/admin/tests/[id]">, "params" | "searchParams">) {
   await requireAdmin();
   const { id } = await params;
+  const testId = parsePgId(id);
+  if (testId == null) notFound();
   const sp = await searchParams;
-  const test = await loadTest(await getDb(), Number(id));
+  const test = await loadTest(await getDb(), testId);
   if (!test) notFound();
 
   const kind: PaperKind = sp.paper === "listening" ? "listening" : "reading_writing";

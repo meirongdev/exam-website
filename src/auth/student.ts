@@ -1,4 +1,5 @@
 import "server-only";
+import { cache } from "react";
 import { io } from "next/cache";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
@@ -30,13 +31,13 @@ export function verifyStudentToken(token: string | undefined, now: number): numb
 
 export type CurrentStudent = { id: number; displayName: string; username: string };
 
-export async function getCurrentStudent(): Promise<CurrentStudent | null> {
+export const getCurrentStudent = cache(async (): Promise<CurrentStudent | null> => {
   const token = (await cookies()).get(STUDENT_COOKIE)?.value;
   await io(); // expiry check reads the clock
   const id = verifyStudentToken(token, Date.now());
   if (id == null) return null;
   return getActiveStudent(await getDb(), id);
-}
+});
 
 /** Call at the top of every student page and server action. */
 export async function requireStudent(): Promise<CurrentStudent> {

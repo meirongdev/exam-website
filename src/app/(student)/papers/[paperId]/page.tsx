@@ -5,6 +5,7 @@ import { Suspense } from "react";
 import { requireStudent } from "@/auth/student";
 import { AttemptError, getPaperOverview } from "@/attempts/service";
 import { getDb } from "@/db";
+import { parsePgId } from "@/lib/params";
 import { t } from "@/features/student/copy";
 import { StartForm } from "@/features/student/StartForm";
 import { formatDateTime } from "@/time";
@@ -13,8 +14,8 @@ export const metadata: Metadata = { title: "开始练习" };
 
 async function Overview({ params }: Pick<PageProps<"/papers/[paperId]">, "params">) {
   const me = await requireStudent();
-  const paperId = Number((await params).paperId);
-  if (!Number.isInteger(paperId)) notFound();
+  const paperId = parsePgId((await params).paperId);
+  if (paperId == null) notFound();
   let o;
   try {
     o = await getPaperOverview(await getDb(), me.id, paperId);

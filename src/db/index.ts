@@ -44,7 +44,13 @@ async function connect(): Promise<Db> {
 }
 
 export function getDb(): Promise<Db> {
-  holder.__examDb!.db ??= connect();
+  if (!holder.__examDb!.db) {
+    holder.__examDb!.db = connect().catch((err) => {
+      // Clear a rejected init promise so the next request can retry instead of failing permanently.
+      holder.__examDb!.db = undefined;
+      throw err;
+    });
+  }
   return holder.__examDb!.db;
 }
 

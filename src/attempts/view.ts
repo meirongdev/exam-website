@@ -1,5 +1,6 @@
 import type { AnswerKey, ItemPrompt, PaperKind, Stimulus } from "@/schema/content";
-import type { ItemRow, PaperRow, PartRow } from "@/content/repository";
+import { formatOptionValue } from "@/schema/item-types";
+import type { ItemRow, PaperRow, PartRow } from "@/content/types";
 
 /**
  * What students may see while answering: no answer keys, no review metadata,
@@ -61,13 +62,5 @@ export function displayAnswer(item: Pick<ItemRow, "prompt" | "answer">, part?: P
   if (!a) return null;
   if (a.kind === "text") return a.accepted.join(" / ");
   if (a.kind === "rubric") return a.modelAnswer ?? a.notes;
-  const p = item.prompt;
-  const options =
-    p.type === "mcq" || p.type === "cloze_select"
-      ? p.options
-      : p.type === "matching" && part?.stimulus.kind === "options"
-        ? part.stimulus.options
-        : null;
-  const text = options?.find((o) => o.key === a.correct)?.text;
-  return text ? `${a.correct}  ${text}` : a.correct;
+  return formatOptionValue(item.prompt, part?.stimulus ?? { kind: "none" }, a.correct);
 }

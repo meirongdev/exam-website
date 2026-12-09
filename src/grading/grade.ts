@@ -1,4 +1,5 @@
 import type { AnswerKey, Item } from "@/schema/content";
+import { isManualItemType } from "@/schema/item-types";
 import { normalizeAnswer } from "./normalize";
 
 /** A student's response: an option key for choice items, free text otherwise. */
@@ -43,7 +44,7 @@ export function matchesKey(answer: AnswerKey, value: string): boolean {
  * answer key — such items must never reach students (publish is blocked).
  */
 export function gradeItem(item: Pick<Item, "prompt" | "answer" | "points">, value: ResponseValue): ItemResult {
-  if (item.prompt.type === "writing") return { status: "manual", score: 0, max: 0 };
+  if (isManualItemType(item.prompt.type)) return { status: "manual", score: 0, max: 0 };
   if (!item.answer) throw new UngradableItemError("item has no answer key");
   const max = item.points;
   if (isBlank(value)) return { status: "unanswered", score: 0, max };

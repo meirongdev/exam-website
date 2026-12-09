@@ -1,4 +1,5 @@
 import type { Item, Paper, PaperKind, Part } from "@/schema/content";
+import { itemOptionKeys } from "@/schema/item-types";
 
 /**
  * Consistency checks for imported content, and the rules that decide whether
@@ -34,18 +35,7 @@ export const KET_LAYOUT: Record<PaperKind, { part: number; from: number; to: num
 };
 
 function optionKeys(item: Item, part: Part): string[] | null {
-  const p = item.prompt;
-  switch (p.type) {
-    case "mcq":
-    case "cloze_select":
-      return p.options.map((o) => o.key);
-    case "mcq_image":
-      return p.options.map((o) => o.key);
-    case "matching":
-      return part.stimulus.kind === "options" ? part.stimulus.options.map((o) => o.key) : null;
-    default:
-      return null;
-  }
+  return itemOptionKeys(item.prompt, part.stimulus);
 }
 
 /** Gaps `{{n}}` referenced in a part's text. */

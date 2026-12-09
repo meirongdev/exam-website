@@ -15,10 +15,12 @@ const PAPER_LABEL = { reading_writing: "Reading & Writing", listening: "Listenin
 async function TestList() {
   await requireAdmin();
   const db = await getDb();
-  const tests = await listTests(db);
-  const submitted = await countSubmittedStudentsByPaper(db);
-  const toMark = await countAttemptsToMarkByPaper(db);
-  const draftReady = await countAttemptsWithDraftReadyByPaper(db);
+  const [tests, submitted, toMark, draftReady] = await Promise.all([
+    listTests(db),
+    countSubmittedStudentsByPaper(db),
+    countAttemptsToMarkByPaper(db),
+    countAttemptsWithDraftReadyByPaper(db),
+  ]);
   if (!tests.length) {
     return (
       <p className="text-slate-600">

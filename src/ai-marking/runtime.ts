@@ -1,3 +1,4 @@
+import "server-only";
 import { getDb } from "@/db";
 import { createLlmClient } from "@/llm/client";
 import { aiMarkingConfig, aiMarkingEnabled } from "./config";

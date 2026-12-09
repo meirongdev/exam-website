@@ -20,7 +20,7 @@ import {
   studentCanReadAsset,
   submitAttempt,
 } from "./service";
-import { authenticateStudent, createStudent, LOCK_MS, MAX_FAILED_LOGINS, setStudentDisabled, setStudentPassword, unlockStudent } from "./students";
+import { authenticateStudent, createStudent, DuplicateUsernameError, getActiveStudent, LOCK_MS, MAX_FAILED_LOGINS, setStudentDisabled, setStudentPassword, unlockStudent } from "./students";
 
 const T0 = new Date("2026-12-06T10:00:00Z");
 const at = (min: number) => new Date(T0.getTime() + min * 60_000);
@@ -127,8 +127,28 @@ describe("students", () => {
     await setStudentPassword(db, alice, "newpass1");
     expect(await authenticateStudent(db, "alice", "newpass1", at(1))).toEqual({ ok: true, id: alice });
   });
-  it("rejects duplicate usernames", async () => {
+  it("rejects duplicate usernames, including under concurrent inserts", async () => {
     await expect(createStudent(db, { username: "alice", displayName: "A2", password: "secret3" })).rejects.toThrow("已存在");
+    const results = await Promise.allSettled([
+      createStudent(db, { username: "raceuser", displayName: "R1", password: "secret1" }),
+      createStudent(db, { username: "raceuser", displayName: "R2", password: "secret2" }),
+    ]);
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    const rejected = results.filter((r): r is PromiseRejectedResult => r.status === "rejected");
+    expect(rejected).toHaveLength(1);
+    expect(rejected[0].reason).toBeInstanceOf(DuplicateUsernameError);
+  });
+
+  it("caches active student lookups and invalidates immediately when disabled or re-enabled", async () => {
+    const first = await getActiveStudent(db, alice);
+    expect(first).toEqual({ id: alice, username: "alice", displayName: "Alice" });
+    expect(await getActiveStudent(db, alice)).toBe(first); // served from cache
+
+    await setStudentDisabled(db, alice, true);
+    expect(await getActiveStudent(db, alice)).toBeNull(); // logged out immediately
+
+    await setStudentDisabled(db, alice, false);
+    expect(await getActiveStudent(db, alice)).toEqual({ id: alice, username: "alice", displayName: "Alice" });
   });
 });
 
@@ -278,6 +298,12 @@ describe("submitting and results", () => {
     await saveResponse(db, alice, id, itemIds[4], { value: "France" }, T0);
     await submitAttempt(db, alice, id, at(1));
     await expect(startRetry(db, alice, id, "wrong", at(2))).rejects.toThrow("没有错题");
+  });
+
+  it("tags AttemptError with machine-readable codes for unsubmitted and missing records", async () => {
+    const id = await startAttempt(db, alice, { paperId, mode: "practice" }, T0);
+    await expect(getAttemptResult(db, alice, id)).rejects.toMatchObject({ code: "not_submitted" });
+    await expect(getAttemptResult(db, alice, 999999)).rejects.toMatchObject({ code: "not_found" });
   });
 });
 

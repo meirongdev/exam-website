@@ -7,6 +7,7 @@ import { requireAdmin } from "@/auth/admin";
 import { listPaperResults, type PaperResultRow } from "@/attempts/admin-results";
 import { AttemptError } from "@/attempts/service";
 import { getDb } from "@/db";
+import { parsePgId } from "@/lib/params";
 import { PageHelp } from "@/features/admin/help/PageHelp";
 import { adminResultsCopy as c } from "@/features/results/format";
 import { formatDateTime } from "@/time";
@@ -47,8 +48,8 @@ function ResultCells({ row }: { row: PaperResultRow }) {
 
 async function Results({ params }: Pick<PageProps<"/admin/papers/[paperId]/results">, "params">) {
   await requireAdmin();
-  const paperId = Number((await params).paperId);
-  if (!Number.isInteger(paperId)) notFound();
+  const paperId = parsePgId((await params).paperId);
+  if (paperId == null) notFound();
   await io(); // whether an exam has expired reads the clock
   let r;
   try {

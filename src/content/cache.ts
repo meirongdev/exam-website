@@ -1,6 +1,7 @@
 import { TtlCache } from "@/cache/ttl-cache";
 import type { Db } from "@/db";
 import type { StudentPaper } from "@/attempts/view";
+import type { PaperKind } from "@/schema/content";
 
 /**
  * Caches for content that is identical for every student. They hang off the Db
@@ -8,8 +9,9 @@ import type { StudentPaper } from "@/attempts/view";
  * one's entries, and so the one production database has exactly one set.
  *
  * Only student-safe data goes in here: the paper view built by attempts/view.ts
- * (no answer keys) and the set of published test slugs. Grading, starting an
- * attempt and results always read the database.
+ * (no answer keys), the published paper listing metadata, and the set of
+ * published test slugs. Grading, starting an attempt and results always read
+ * the database.
  */
 export type PaperContent = {
   testId: number;
@@ -20,8 +22,18 @@ export type PaperContent = {
   paper: StudentPaper;
 };
 
+export type PublishedPaperSummary = {
+  paperId: number;
+  kind: PaperKind;
+  durationMin: number;
+  testId: number;
+  testTitle: string;
+  itemCount: number;
+};
+
 export type ContentCaches = {
   papers: TtlCache<number, PaperContent>;
+  publishedPapers: TtlCache<"all", readonly PublishedPaperSummary[]>;
   publishedSlugs: TtlCache<"all", ReadonlySet<string>>;
 };
 
@@ -38,6 +50,7 @@ export function contentCaches(db: Db): ContentCaches {
   if (!c) {
     c = {
       papers: new TtlCache({ ttlMs: PAPER_TTL_MS, maxEntries: 200 }),
+      publishedPapers: new TtlCache({ ttlMs: PUBLISHED_TTL_MS }),
       publishedSlugs: new TtlCache({ ttlMs: PUBLISHED_TTL_MS }),
     };
     registry.set(db, c);
@@ -49,5 +62,6 @@ export function contentCaches(db: Db): ContentCaches {
 export function invalidateContent(db: Db): void {
   const c = registry.get(db);
   c?.papers.clear();
+  c?.publishedPapers.clear();
   c?.publishedSlugs.clear();
 }
