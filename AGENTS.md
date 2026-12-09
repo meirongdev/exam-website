@@ -4,7 +4,7 @@
 
 ## 项目目标
 
-> 详细设计见 [`docs/system-design.md`](docs/system-design.md)，题型、数据模型、接口以该文档为准。当前内容为 KET（A2 Key）套题。
+> 当前架构、模块边界、真实表结构与 ADR 见 [`docs/architecture.md`](docs/architecture.md)；立项初期的产品背景与 KET 题型映射见 [`docs/system-design.md`](docs/system-design.md)。当前内容为 KET（A2 Key）套题。
 
 一个练习题网站：
 
@@ -33,9 +33,10 @@
 - 数据库：PostgreSQL + Drizzle ORM（`src/db/`，迁移在 `drizzle/`）；本地开发和测试用 PGlite（`.data/pglite`，单进程：运行 `pnpm ingest` 前先停掉 `pnpm dev`）
 - 资源：图片/音频经 `src/storage/`（`AssetStore` 接口）读写：本地开发是磁盘目录（`ASSETS_DIR`，默认 `.data/assets`），线上是 homelab 集群里的 Garage（S3 兼容；设置 `S3_BUCKET` 即切换，且必须同时给 `S3_ENDPOINT`，没有 AWS 默认值）。只通过 `/api/assets/*` 鉴权后返回；学生只能读取已发布试卷的裁剪图与音频，整页扫描仅管理员可见。对象 key 一律先过 `normalizeAssetKey`，授权和读取用同一个 key
 - 听力音频：**站点没有上传入口**。音频在站外做好（每个 Part 一个 mp3，方案和流水线见 `docs/listening-plan.md`），做法是工作站上的 `pnpm listening`（`scripts/listening/`、`src/listening/`、`src/tts/`：答案键 PDF → 原文 → 校对 → 编排 → 合成 → 拼接 → 质检；产物在 `materials/<slug>/listening/`，不入库、不进镜像，应用不引用这些目录）。语音合成和识别（TTS/ASR）只经 `src/tts/client.ts`，地址和模型名来自环境变量，**主机必须是自己的**（`assertSelfHosted`：回环、私网、tailnet、集群内；其他要列进 `SELF_HOSTED_HOSTS`），听力原文受版权保护，不得发给云端服务；合成逐句串行（M2 是共享的）、按（模型、音色、文字）缓存；改了规范化规则（`NORMALIZE_VERSION`）、编排模板（`PLAN_VERSION`）要升版本号，`audio.json` 记录了用的模型和音色设置。除音频外还留下 `transcript.txt` 和每个 Part 的字幕（`subtitles/part-N.vtt|srt`）；`pnpm listening archive` 把音频、字幕、原文归档到对象存储的 **`archive/listening/<slug>/<日期>-<哈希>/`**（默认干跑，`--apply` 才写，只能写 homelab，目录名带内容哈希、从不覆盖）。**字幕和原文里有答案，绝不能放进学生读得到的前缀（`tests/<slug>/crops|audio/`）**，`studentCanReadAsset` 对 `archive/` 一律拒绝（有测试）。最后由 `pnpm attach-audio`（`src/content/attach-audio.ts`）把它存进对象存储、再更新 `parts.audio_asset`（一个相对 key，和图片同一套 `/api/assets/*` 鉴权）。key 带字节的哈希（`tests/<slug>/audio/listening-part<N>-<12位十六进制>.mp3`，`audioKey`），所以一个 URL 背后的内容永远不变：换音频 = 新 key + 新链接，响应用 `private, max-age=31536000, immutable`，服务端内存缓存不设短过期（`isImmutableKey`）。单个文件不超过 `MAX_AUDIO_BYTES`（= 服务端缓存的单文件上限 8 MB），保证每次请求都从内存回答、多人同时考试只读一次存储。`/api/assets` 支持单区间 `Range`（206/416，`src/storage/range.ts`，iOS Safari 播音频要）；**先鉴权再处理 Range/304/416**。只能改草稿卷的音频；被替换的旧文件默认留在存储里（可能有人还开着旧链接），`--delete-replaced` 才删。考试模式播放次数是 `parts.audio_plays`（默认 1：合成音频已把“再听一遍”拼进文件），计数在浏览器本地、播完才算一次，服务端不强制
-- 缓存：多个学生做同一份卷子，共享进程内缓存（`src/cache/`、`src/content/cache.ts`、`src/attempts/paper-cache.ts`、`src/storage/byte-cache.ts`），浏览器侧资源用 `Cache-Control: private` + ETag。**共享缓存里只能放学生视图（经 `src/attempts/view.ts`，不含答案）**；任何修改试卷内容、状态的代码都必须调用 `invalidateContent`；资源不放边缘缓存（Cloudflare 按扩展名缓存且命中时不过鉴权），边缘只缓存 `/_next/static`。线上固定单副本，缓存是进程内的
-- 账号：管理员单账号（`ADMIN_PASSWORD`）；学生账号由管理员在 `/admin/students` 创建；会话为 `AUTH_SECRET` 签名的 cookie（`src/auth/`）
-- 作答逻辑：`src/attempts/`（开始、自动保存、练习检查、交卷、错题重做），服务端判分；发给学生的题目只能经过 `src/attempts/view.ts`（去掉答案）
+- 缓存：多个学生做同一份卷子，共享进程内缓存（`src/cache/`、`src/content/cache.ts`、`src/attempts/paper-cache.ts`、`src/attempts/students.ts` 的活跃学生短缓存、`src/storage/byte-cache.ts`），浏览器侧资源用 `Cache-Control: private` + ETag。**共享缓存里只能放学生视图（经 `src/attempts/view.ts`，不含答案）**；任何修改试卷内容、状态的代码都必须调用 `invalidateContent`，停用/启用学生必须立即失效该学生缓存；资源不放边缘缓存（Cloudflare 按扩展名缓存且命中时不过鉴权），边缘只缓存 `/_next/static`。线上固定单副本，缓存是进程内的
+- 账号：管理员单账号（`ADMIN_PASSWORD`）；学生账号由管理员在 `/admin/students` 创建；会话为 `AUTH_SECRET` 签名的 cookie（`src/auth/`，`getCurrentStudent` 带 `React.cache` 渲染级去重）
+- 作答逻辑：`src/attempts/` 按子域拆分为 `types.ts`（纯类型）、`helpers.ts`、`listing.ts`、`session.ts`、`results.ts`，由 `service.ts` 统一 re-export；服务端判分，交卷与检查走单条批量 upsert；发给学生的题目只能经过 `src/attempts/view.ts`（去掉答案）
+- Server Actions 与架构边界：受保护的 Server Actions 统一经 `src/lib/action.ts`（`adminAction` / `studentAction`，含鉴权、错误处理、`refresh()` 与 `unstable_rethrow`）；题型能力集中在 `src/schema/item-types.ts` 的编译期穷尽注册表；`src/architecture.test.ts` 静态守卫客户端/服务端与学生/管理端模块边界
 - 管理员查看学生成绩：`src/attempts/admin-results.ts`（只读，含学生答案和答案键，只能在 `requireAdmin()` 之后调用，直接读库、不进共享缓存；读请求不写库，超时未交卷的考试只显示状态、不代为判分），方案见 `docs/admin-results-plan.md`
 - 写作题批改：`src/attempts/grade-writing.ts` 是写作分的唯一写入口（只被管理员 action 引用，必须在 `requireAdmin()` 之后）。写作题的状态始终是 `manual`，用 `responses.gradedAt` 区分待批改 / 已批改；这份作答的写作全部批改完才并入总分（`summarize`），`attempts.score / maxScore` 与成绩页必须同口径；没作答的写作交卷时自动记 0。方案见 `docs/writing-grading-plan.md`
 - 写作题 AI 预批（`src/ai-marking/`，设了 `LLM_BASE_URL` 和 `LLM_MODEL` 才启用）：交卷时有内容的写作入队（`writing_ai_drafts` 表就是队列，进程内一个串行 worker，由 `src/instrumentation.ts` 启动、交卷后 `after()` 唤醒），模型经 LiteLLM、只许自托管，**不得把学生作文发给云端模型**。草稿只给管理员：只能在 `requireAdmin()` 之后读，学生路径不得引用该表；草稿不计入任何总分，老师在批改表单里保存的才是最终结果，学生只看最终结果。提示词在 `src/grading/prompts/mark-writing.ts`，改措辞要升 `PROMPT_VERSION`（分数对措辞敏感）并重新对照老师的批改
@@ -55,16 +56,30 @@
 
 ```
 src/
-  schema/        # 题目、题集、作答记录的 Zod schema 与类型
-  grading/       # 判分逻辑（纯函数，无 UI / IO 依赖）
-  ingest/        # 扫描件 → 题目草稿 的识别管线
+  schema/        # 题目 Zod schema 唯一来源（content.ts）与编译期穷尽题型注册表（item-types.ts）
+  grading/       # 判分逻辑与写作预批提示词（纯函数，无 UI / IO 依赖）
+  db/            # Drizzle schema（9 表 + 索引）与 Postgres / PGlite 双驱动入口
+  storage/       # AssetStore（本地目录 / Garage S3）、ByteCache、Range 切片
+  cache/         # 通用 TTL + LRU + 单飞去重进程内缓存
+  auth/          # HMAC-SHA256 会话签名与鉴权（server-only）
+  lib/           # Typed Server Action 包装器（action.ts）
+  content/       # 题库读写（types / repository / cache / checks / crops / audio）
+  attempts/      # 学生作答子域（types / helpers / listing / session / results / service / view / students）与管理端只读成绩/写作批改
+  ai-marking/    # 写作 AI 预批队列与后台串行 Worker（仅管理端）
+  app/           # Next.js 16 App Router 页面、错误/404 边界、管理端 Actions、Route Handlers
   features/
-    teacher/     # 上传、审核、编辑、发布
-    student/     # 做题、提交、成绩、错题重练
-  components/    # 通用 UI 组件
+    admin/       # 审题编辑、学生账号、写作批改、内置使用手册（help/）
+    student/     # 答题器（Player / ExamTimer / useAutosave / QuestionViews / ReviewDialog / Passage / ListeningAudio）与学生 Actions
+    results/     # 学生与管理员共用的成绩单视图
+  components/    # 通用 UI 组件（AssetImage / ExamMarkdown / ErrorFallback）
+  ingest/        # 离线：扫描件 → 题目草稿 / 答案键识别管线
+  listening/     # 离线：听力原文、编排、合成时间轴与质检
+  tts/           # 离线：自托管 TTS / ASR 客户端与主机白名单校验
+  ops/           # 离线：数据迁移核对与目标环境安全检查
+scripts/         # 离线 CLI 入口与 git hook 检查脚本
 tests/
   e2e/           # Playwright 端到端测试与合成数据种子
-materials/       # 原始资料与抽取结果，每套题一个目录（只有 test/key/manifest.json 入库，PDF 和音频不入库，见 materials/README.md）
+materials/       # 原始资料与抽取结果，每套题一个目录（仅 README.md 入库，真实资料与音频不入库）
 ```
 
 ## 题目数据模型
