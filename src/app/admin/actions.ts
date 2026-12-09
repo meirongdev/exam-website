@@ -20,6 +20,9 @@ import {
 import { gradeWriting, MAX_FEEDBACK_LENGTH } from "@/attempts/grade-writing";
 import { createStudent, setStudentDisabled, setStudentPassword, unlockStudent } from "@/attempts/students";
 import { adminAction, type ActionResult } from "@/lib/action";
+import { logger, serializeError } from "@/lib/logger";
+import { metrics } from "@/lib/metrics";
+import { getRequestId } from "@/lib/request-id";
 import { AnswerKey, ItemPrompt, PartExample, Stimulus } from "@/schema/content";
 
 export type { ActionResult };
@@ -29,14 +32,24 @@ export type { ActionResult };
 // ---------------------------------------------------------------------------
 
 export async function login(_prev: ActionResult | null, form: FormData): Promise<ActionResult> {
-  if (!process.env.ADMIN_PASSWORD) return { ok: false, error: "服务器未设置 ADMIN_PASSWORD", retryable: false };
+  if (!process.env.ADMIN_PASSWORD) {
+    metrics.authEvents.inc({ actor: "admin", outcome: "error" });
+    return { ok: false, error: "服务器未设置 ADMIN_PASSWORD", retryable: false };
+  }
   try {
-    if (!checkPassword(String(form.get("password") ?? ""))) return { ok: false, error: "密码错误", retryable: false };
+    if (!checkPassword(String(form.get("password") ?? ""))) {
+      metrics.authEvents.inc({ actor: "admin", outcome: "invalid" });
+      logger.warn("auth_admin_login_failed", { requestId: await getRequestId() });
+      return { ok: false, error: "密码错误", retryable: false };
+    }
     await startSession();
+    metrics.authEvents.inc({ actor: "admin", outcome: "ok" });
+    logger.info("auth_admin_login_ok", { requestId: await getRequestId() });
     redirect("/admin");
   } catch (e) {
     unstable_rethrow(e);
-    console.error("[adminLogin] unexpected error", e);
+    metrics.authEvents.inc({ actor: "admin", outcome: "error" });
+    logger.error("auth_admin_login_error", { requestId: await getRequestId(), ...serializeError(e) });
     return { ok: false, error: e instanceof Error ? e.message : "出错了，请稍后再试", retryable: true };
   }
 }
@@ -90,7 +103,7 @@ export async function saveItem(itemId: number, input: SaveItemInput): Promise<Ac
       });
       return answerSource === "admin" && (data.confirm || answerChanged) ? "已保存并确认答案" : "已保存";
     },
-    { refresh: true, showZodPath: true },
+    { name: "save_item", refresh: true, showZodPath: true },
   );
 }
 
@@ -111,7 +124,7 @@ export async function savePart(partId: number, input: z.input<typeof SavePartInp
       await updatePart(db, partId, data);
       return "已保存";
     },
-    { refresh: true, showZodPath: true },
+    { name: "save_part", refresh: true, showZodPath: true },
   );
 }
 
@@ -125,7 +138,7 @@ export async function publishPaper(paperId: number): Promise<ActionResult> {
       await setPaperStatus(db, paperId, "published");
       return "已发布";
     },
-    { refresh: true },
+    { name: "publish_paper", refresh: true },
   );
 }
 
@@ -135,7 +148,7 @@ export async function unpublishPaper(paperId: number): Promise<ActionResult> {
       await setPaperStatus(db, paperId, "draft");
       return "已取消发布";
     },
-    { refresh: true },
+    { name: "unpublish_paper", refresh: true },
   );
 }
 
@@ -153,15 +166,18 @@ export async function createStudentAction(_prev: ActionResult | null, form: Form
       });
       return "已创建";
     },
-    { refresh: true },
+    { name: "create_student", refresh: true },
   );
 }
 
 export async function resetStudentPasswordAction(studentId: number, password: string): Promise<ActionResult> {
-  return adminAction(async (db) => {
-    await setStudentPassword(db, studentId, password);
-    return "密码已重置";
-  });
+  return adminAction(
+    async (db) => {
+      await setStudentPassword(db, studentId, password);
+      return "密码已重置";
+    },
+    { name: "reset_student_password" },
+  );
 }
 
 export async function unlockStudentAction(studentId: number): Promise<ActionResult> {
@@ -170,7 +186,7 @@ export async function unlockStudentAction(studentId: number): Promise<ActionResu
       await unlockStudent(db, studentId);
       return "已解除锁定";
     },
-    { refresh: true },
+    { name: "unlock_student", refresh: true },
   );
 }
 
@@ -180,7 +196,7 @@ export async function setStudentDisabledAction(studentId: number, disabled: bool
       await setStudentDisabled(db, studentId, disabled);
       return disabled ? "已停用" : "已启用";
     },
-    { refresh: true },
+    { name: "set_student_disabled", refresh: true },
   );
 }
 
@@ -201,7 +217,7 @@ export async function gradeWritingAction(attemptId: number, itemId: number, inpu
       const r = await gradeWriting(db, attemptId, itemId, mark, now);
       return r.pending > 0 ? `已保存 ${r.score}/${r.max}，还有 ${r.pending} 道写作题未批改` : `已保存 ${r.score}/${r.max}，总分 ${r.total.score}/${r.total.max}`;
     },
-    { refresh: true },
+    { name: "grade_writing", refresh: true },
   );
 }
 
@@ -215,6 +231,6 @@ export async function requestAiDraftAction(attemptId: number, itemId: number): P
       kickAiMarking();
       return "已加入队列";
     },
-    { refresh: true, showZodPath: true },
+    { name: "request_ai_draft", refresh: true, showZodPath: true },
   );
 }

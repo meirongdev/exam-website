@@ -57,14 +57,16 @@ describe("adminAction", () => {
     });
   });
 
-  it("logs unexpected errors and marks them retryable", async () => {
+  it("logs unexpected errors as structured JSON and marks them retryable", async () => {
     const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-    expect(await adminAction(async () => { throw new Error("S3 timeout"); })).toEqual({
+    expect(await adminAction(async () => { throw new Error("S3 timeout"); }, { name: "save_item" })).toEqual({
       ok: false,
       error: "S3 timeout",
       retryable: true,
     });
     expect(errSpy).toHaveBeenCalledTimes(1);
+    const entry = JSON.parse(errSpy.mock.calls[0][0] as string);
+    expect(entry).toMatchObject({ level: "error", event: "action_failed", role: "admin", action: "save_item", errMessage: "S3 timeout" });
     errSpy.mockRestore();
   });
 

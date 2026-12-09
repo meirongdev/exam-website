@@ -57,6 +57,7 @@ describe("ByteCache", () => {
     await cache.get("a", loader("a", 40));
     await cache.get("b", loader("b", 40));
     expect(loads).toEqual({ a: 1, b: 2, c: 1 });
+    expect(cache.stats()).toEqual({ entries: 2, bytes: 80, maxBytes: 100, hits: 2, misses: 4, evictions: 2 });
   });
 
   it("expires entries after the ttl", async () => {

@@ -7,6 +7,7 @@ import type { Db } from "@/db";
 import { isPgErrorCode } from "@/db/errors";
 import { attempts, responses } from "@/db/schema";
 import { gradeItem, isBlank, summarize, writingMax, type ItemResult, type ScoredItem } from "@/grading/grade";
+import { logger, serializeError } from "@/lib/logger";
 import { isManualItemType } from "@/schema/item-types";
 import { AttemptError } from "./errors";
 import { checkResultOf, gradedSnapshot, isExpired, itemsInScope, loadPaper, ownAttempt, type AttemptRow, type ResponseRow } from "./helpers";
@@ -249,6 +250,7 @@ export async function checkItems(
 }
 
 export async function submitAttempt(db: Db, studentId: number, attemptId: number, now: Date): Promise<void> {
+  const start = performance.now();
   const a = await ownAttempt(db, studentId, attemptId);
   if (a.submittedAt) return;
   const [{ paper }, rows] = await Promise.all([
@@ -289,13 +291,23 @@ export async function submitAttempt(db: Db, studentId: number, attemptId: number
     await batchUpsertGradedResponses(tx as unknown as Db, batch, { includeGradedAt: true }, now);
     await tx.update(attempts).set({ submittedAt, score: summary.score, maxScore: summary.max }).where(eq(attempts.id, attemptId));
   });
+  logger.info("attempt_submitted", {
+    attemptId,
+    paperId: a.paperId,
+    mode: a.mode,
+    itemCount: a.itemIds.length,
+    writingQueued: toDraft.length,
+    score: summary.score,
+    maxScore: summary.max,
+    durationMs: Math.round(performance.now() - start),
+  });
   // The AI's draft marks are the admin's convenience: queuing them must never fail a submit. A draft that
   // did not get queued can be asked for from the admin page.
   if (toDraft.length > 0 && aiMarkingEnabled()) {
     try {
       await enqueueDrafts(db, attemptId, toDraft, now);
     } catch (e) {
-      console.error("[ai-marking] could not queue drafts for attempt", attemptId, e);
+      logger.error("ai_draft_enqueue_failed", { attemptId, count: toDraft.length, ...serializeError(e) });
     }
   }
 }

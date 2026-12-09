@@ -2,7 +2,18 @@ import { isAdmin } from "@/auth/admin";
 import { getCurrentStudent } from "@/auth/student";
 import { studentCanReadAsset } from "@/attempts/service";
 import { getDb } from "@/db";
-import { AssetNotFoundError, InvalidAssetPathError, isImmutableKey, mimeFor, normalizeAssetKey, readAssetForServing } from "@/storage/assets";
+import { logger, serializeError } from "@/lib/logger";
+import { metrics } from "@/lib/metrics";
+import {
+  assetKindOf,
+  AssetNotFoundError,
+  InvalidAssetPathError,
+  isImmutableKey,
+  mimeFor,
+  normalizeAssetKey,
+  readAssetForServing,
+  type AssetKind,
+} from "@/storage/assets";
 import { ifRangeAllowsRange, parseRange } from "@/storage/range";
 
 /**
@@ -48,50 +59,74 @@ function etagMatches(header: string | null, etag: string): boolean {
  *
  * One `bytes` range is served as 206 (iOS Safari wants that for audio); see storage/range.ts.
  */
+function recordAsset(kind: AssetKind, status: number): void {
+  metrics.assetRequests.inc({ kind, status_class: `${Math.floor(status / 100)}xx` });
+}
+
 export async function GET(req: Request, ctx: RouteContext<"/api/assets/[...path]">) {
+  const requestId = req.headers.get("x-request-id") ?? undefined;
   const { path } = await ctx.params;
   let key: string;
   try {
     key = normalizeAssetKey(path.map(decodeURIComponent).join("/"));
   } catch (e) {
-    if (e instanceof InvalidAssetPathError || e instanceof URIError) return new Response("Not found", { status: 404 });
+    if (e instanceof InvalidAssetPathError || e instanceof URIError) {
+      recordAsset("other", 404);
+      return new Response("Not found", { status: 404 });
+    }
     throw e;
   }
+  const kind = assetKindOf(key);
 
   let allowed = false;
   try {
     allowed = await isAdmin();
     if (!allowed && (await getCurrentStudent())) allowed = await studentCanReadAsset(await getDb(), key);
   } catch (e) {
-    console.error(`asset auth failed: ${key}`, e);
+    recordAsset(kind, 503);
+    logger.error("asset_auth_failed", { requestId, kind, key, ...serializeError(e) });
     return new Response("Service unavailable", { status: 503 });
   }
-  if (!allowed) return new Response("Unauthorized", { status: 401 });
+  if (!allowed) {
+    recordAsset(kind, 401);
+    logger.warn("asset_access_denied", { requestId, kind });
+    return new Response("Unauthorized", { status: 401 });
+  }
 
   try {
     const { data, etag } = await readAssetForServing(key);
     const headers = new Headers({ "Cache-Control": isImmutableKey(key) ? IMMUTABLE_CACHE_CONTROL : CACHE_CONTROL, "Accept-Ranges": "bytes" });
     if (etag) headers.set("ETag", etag);
-    if (etag && etagMatches(req.headers.get("if-none-match"), etag)) return new Response(null, { status: 304, headers });
+    if (etag && etagMatches(req.headers.get("if-none-match"), etag)) {
+      recordAsset(kind, 304);
+      return new Response(null, { status: 304, headers });
+    }
     headers.set("Content-Type", mimeFor(key));
     headers.set("X-Content-Type-Options", "nosniff");
 
     const range = ifRangeAllowsRange(req.headers.get("if-range"), etag) ? parseRange(req.headers.get("range"), data.length) : ({ kind: "full" } as const);
     if (range.kind === "unsatisfiable") {
       headers.set("Content-Range", `bytes */${data.length}`);
+      recordAsset(kind, 416);
       return new Response(null, { status: 416, headers });
     }
     if (range.kind === "partial") {
       const slice = data.subarray(range.start, range.end + 1);
       headers.set("Content-Range", `bytes ${range.start}-${range.end}/${data.length}`);
       headers.set("Content-Length", String(slice.length));
+      recordAsset(kind, 206);
       return new Response(bodyView(slice), { status: 206, headers });
     }
+    recordAsset(kind, 200);
     return new Response(bodyView(data), { headers });
   } catch (e) {
     // Only "no such asset" is a 404; a storage outage must not look like a missing file.
-    if (e instanceof AssetNotFoundError) return new Response("Not found", { status: 404 });
-    console.error(`asset read failed: ${key}`, e);
+    if (e instanceof AssetNotFoundError) {
+      recordAsset(kind, 404);
+      return new Response("Not found", { status: 404 });
+    }
+    recordAsset(kind, 502);
+    logger.error("asset_read_failed", { requestId, kind, key, ...serializeError(e) });
     return new Response("Storage unavailable", { status: 502 });
   }
 }

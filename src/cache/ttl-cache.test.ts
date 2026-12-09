@@ -105,5 +105,6 @@ describe("TtlCache", () => {
     await cache.get("c", load); // 3, evicts b
     expect(await cache.get("a", load)).toBe(1);
     expect(await cache.get("b", load)).toBe(4);
+    expect(cache.stats()).toEqual({ entries: 2, hits: 2, misses: 4, evictions: 2 });
   });
 });

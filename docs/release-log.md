@@ -43,6 +43,9 @@
   - `/api/assets/*` 响应体改为零拷贝 `Uint8Array` 视图，避免每次请求整块拷贝缓存中的图片/音频字节。
 - **前端答题页性能优化与拆分**：
   - 将 824 行 `Player.tsx` 拆分为 `ExamTimer.tsx`、`useAutosave.ts`、`QuestionViews.tsx`、`ReviewDialog.tsx` 与精简后的 `Player.tsx`；倒计时状态收敛到独立 `ExamTimer` 内，消除考试模式下每秒全树重渲染和每次按键重建定时器的问题；`Passage` 缓存已解析的 Markdown 子树。
+- **可观测性（零新增依赖）**：
+  - 全链路服务端日志统一为单行 JSON（`src/lib/logger.ts`，受 `LOG_LEVEL` 控制，默认 `info`），供集群 Loki 直接 `| json` 检索；`src/proxy.ts` 为每个请求生成或透传 `x-request-id` 并写回响应头，关联服务端错误日志；接入 Next.js 16 `instrumentation.ts` 的 `onRequestError` 捕获未处理服务端异常。
+  - 新增认证保护的 Prometheus 指标端点 `GET /api/metrics`（`src/lib/metrics.ts` + `src/app/api/metrics/route.ts`），支持 `Authorization: Bearer <METRICS_TOKEN>` 或管理员会话，未认证一律 401；暴露 Server Action 吞吐/耗时、登录与锁定事件、`/api/assets/*` 请求与回源耗时、AI 写作预批结果与队列深度、进程内存、PostgreSQL 连接池状态以及 5 个进程内缓存的命中/未命中/驱逐统计。
 
 ### 数据库迁移
 
@@ -52,7 +55,7 @@
 
 1. 推送 `main`，确认 `ci` 与 `image` 工作流通过。
 2. **[集群]** 对线上 `exam` 库执行 `pnpm db:migrate`（用 Vault 动态凭据 `database/creds/exam`，迁完按 `lease_id` 吊销租约），回读确认迁移记录到 8 条且 4 条新索引存在。
-3. **[集群]** homelab 仓库把 `exam-website.yaml` 的镜像 pin 换成新版本的多架构 index digest，push 等 ArgoCD 同步；没有新环境变量，不改清单其他字段。
+3. **[集群]** homelab 仓库把 `exam-website.yaml` 的镜像 pin 换成新版本的多架构 index digest，push 等 ArgoCD 同步。无必填新环境变量（可选新增 `LOG_LEVEL` 默认 `info`；若需 Prometheus 抓取 `/api/metrics`，在 homelab Secret 补 `METRICS_TOKEN` 并配置 ServiceMonitor / ScrapeConfig，不设时仅管理员会话可访问）。
 
 ### 验证
 

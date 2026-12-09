@@ -1,4 +1,4 @@
-import { TtlCache } from "@/cache/ttl-cache";
+import { TtlCache, type CacheStats } from "@/cache/ttl-cache";
 import type { Db } from "@/db";
 import type { StudentPaper } from "@/attempts/view";
 import type { PaperKind } from "@/schema/content";
@@ -64,4 +64,14 @@ export function invalidateContent(db: Db): void {
   c?.papers.clear();
   c?.publishedPapers.clear();
   c?.publishedSlugs.clear();
+}
+
+export function getContentCacheStats(db: Db): { papers: CacheStats; publishedPapers: CacheStats; publishedSlugs: CacheStats } | null {
+  const c = registry.get(db);
+  if (!c) return null;
+  return {
+    papers: c.papers.stats(),
+    publishedPapers: c.publishedPapers.stats(),
+    publishedSlugs: c.publishedSlugs.stats(),
+  };
 }

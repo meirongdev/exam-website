@@ -34,14 +34,14 @@ flowchart TB
   end
 
   subgraph WebApp["Next.js 16 单副本服务 (output: standalone)"]
-    Proxy["src/proxy.ts (Cookie 存在性快检)"]
+    Proxy["src/proxy.ts (x-request-id 关联 + Cookie 快检)"]
     RSC["App Router RSC + Error/NotFound 边界"]
-    Actions["Server Actions (src/lib/action.ts 统一鉴权与错误处理)"]
+    Actions["Server Actions (src/lib/action.ts 统一鉴权、日志、指标与错误处理)"]
     AssetAPI["Route Handler: /api/assets/* (鉴权 + ByteCache + 零拷贝 Range/304)"]
-    HealthAPI["Route Handlers: /api/health & /api/health/live"]
+    OpsAPI["Route Handlers: /api/health* & /api/metrics (鉴权)"]
     Domain["领域服务层 (attempts / content / grading / auth)"]
     Caches["进程内缓存 (contentCaches / activeStudentCaches / ByteCache)"]
-    AIWorker["后台写作预批 Worker (instrumentation.ts 启动)"]
+    AIWorker["后台写作预批 Worker (instrumentation.ts 启动 + onRequestError)"]
   end
 
   subgraph Infra["homelab 基础设施"]
@@ -58,7 +58,7 @@ flowchart TB
 
   StudentUI & AdminUI --> CF --> Proxy
   Proxy --> RSC & Actions & AssetAPI
-  CF --> HealthAPI
+  CF --> OpsAPI
   RSC & Actions --> Domain
   AssetAPI --> Domain & Caches
   Domain --> Caches & PG
@@ -82,11 +82,11 @@ flowchart TB
 | `src/storage/` | `store.ts`（`AssetStore` 接缝、路径规范化与不可变 key 判断）、`fs-store.ts`、`s3-store.ts`、`byte-cache.ts`（LRU + 单飞去重 + ETag）、`range.ts`、`assets.ts` | 仅服务端与 CLI 脚本 |
 | `src/cache/` | `ttl-cache.ts`（带 TTL、LRU 上限、并发单飞去重与代次失效的通用缓存） | 纯内存结构 |
 | `src/auth/` | `admin.ts`、`student.ts`（HMAC-SHA256 签名 Cookie、`React.cache` 渲染级去重） | `import "server-only"` |
-| `src/lib/` | `action.ts`（`adminAction` / `studentAction` 统一鉴权、日志、错误分级 `retryable`、`refresh()`、`unstable_rethrow`）、`client-action.ts`（客户端网络异常兜底，透传 Next.js 控制流中断）、`params.ts`（正 32 位整数路由参数校验 `parsePgId`） | `action.ts` 标记 `server-only`；其余跨端安全 |
+| `src/lib/` | `action.ts`（`adminAction` / `studentAction` 统一鉴权、耗时指标、日志、错误分级 `retryable`、`refresh()`、`unstable_rethrow`）、`logger.ts`（零依赖单行 JSON 日志与错误脱敏）、`metrics.ts`（零依赖 Prometheus v0.0.4 指标注册表与 Bearer 常量时间校验）、`request-id.ts`（读取 `x-request-id`）、`client-action.ts`（客户端网络异常兜底）、`params.ts`（`parsePgId`） | `action.ts` 与 `request-id.ts` 标记 `server-only`；`logger.ts`/`metrics.ts` 无 `server-only` 供 CLI 复用；`architecture.test.ts` 禁止客户端导入服务端工具 |
 | `src/content/` | `types.ts`（纯读模型类型）、`repository.ts`（内容读写与 `loadSinglePaper`）、`cache.ts`（`WeakMap<Db, ContentCaches>`）、`checks.ts`（一致性与发布闸）、`crops.ts`、`audio.ts`、`attach-audio.ts` | `types.ts` 可被客户端引用；其余仅服务端 |
 | `src/attempts/` | 按子域拆分：`types.ts`（纯类型）、`errors.ts`、`helpers.ts`、`view.ts`（学生脱敏视图）、`paper-cache.ts`、`listing.ts`、`session.ts`、`results.ts`、`service.ts`（统一对外门面）、`students.ts`（账号、防爆破锁定与缓存）；管理端专用：`admin-results.ts`、`grade-writing.ts` | `admin-results.ts` 与 `grade-writing.ts` 标记 `server-only` |
 | `src/ai-marking/` | `config.ts`、`queue.ts`（Postgres `SKIP LOCKED` 队列）、`worker.ts`（串行处理循环）、`request.ts`、`runtime.ts`（进程单例与唤醒）、`view.ts` | 管理端专用；学生路径仅允许交卷后调 `kickAiMarking()` |
-| `src/app/` | App Router 页面、布局、错误/404 边界（`error.tsx`、`admin/error.tsx`、`not-found.tsx`）、管理端 Actions（`admin/actions.ts`）及 3 个 Route Handlers | Next.js 16 Cache Components + `<Suspense>` |
+| `src/app/` | App Router 页面、布局、错误/404 边界（`error.tsx`、`admin/error.tsx`、`global-error.tsx`、`not-found.tsx`）、管理端 Actions（`admin/actions.ts`）及 4 个 Route Handlers | Next.js 16 Cache Components + `<Suspense>` |
 | `src/features/student/` | `Player.tsx`（布局编排）、`ExamTimer.tsx`、`useAutosave.ts`、`QuestionViews.tsx`、`ReviewDialog.tsx`、`Passage.tsx`、`ListeningAudio.tsx`、`pending.ts`、`audio-plays.ts`、`actions.ts` | 客户端交互组件 + 学生端 Server Actions |
 | `src/features/admin/` | `ItemEditor.tsx`、`PartEditor.tsx`、`PublishPanel.tsx`、`StudentForms.tsx`、`GradeWritingForm.tsx`、`AutoRefresh.tsx`、`help/`（内嵌使用手册数据与渲染） | 后台审核、账号、批改与文档 |
 | `src/features/results/` | `AttemptResultView.tsx`、`format.ts` | 学生成绩页与后台查看页共用的结果展示组件 |
@@ -311,6 +311,7 @@ erDiagram
 | 错误与空态 | `error.tsx`、`admin/error.tsx`、`global-error.tsx`、`not-found.tsx` | — | 中文友好异常恢复（含根布局兜底）与 404 页面 |
 | HTTP 路由 | `GET /api/assets/[...path]` | 管理员全部；学生仅已发布卷的 `crops/` 与 `audio/` | 鉴权 → `ByteCache` → 304 ETag / 206 单区间 Range / 416 / 零拷贝返回 |
 | HTTP 路由 | `GET /api/health`、`GET /api/health/live` | 公开 | Readiness（`SELECT 1`）与 Liveness 探针 |
+| HTTP 路由 | `GET /api/metrics` | `Bearer <METRICS_TOKEN>` 或 `isAdmin()`（未认证一律 401） | Prometheus v0.0.4 指标导出（进程内存、PG 连接池、缓存统计、Action/资源/鉴权/AI 预批指标） |
 
 ### 7.2 Server Actions 统一模式
 
@@ -420,7 +421,38 @@ sequenceDiagram
 
 ---
 
-## 10. 核心架构决策记录（ADR）
+## 10. 可观测性与监控
+
+系统在不引入外部 APM SDK 或额外运行时依赖的前提下，直接对接 homelab 集群已有的 **Loki**（采集 Pod stdout/stderr）、**Prometheus** 与 **Uptime Kuma**。
+
+### 10.1 结构化日志与请求关联
+
+* **统一单行 JSON 输出**（[src/lib/logger.ts](../src/lib/logger.ts)）：所有服务端日志均包含 `ts`、`level`、`event` 及结构化字段（如 `requestId`、`action`、`durationMs`、`errCode`、`digest`），Loki 可直接用 `| json` 过滤与聚合；受 `LOG_LEVEL` 控制（`debug|info|warn|error|silent`，默认 `info`）。
+* **脱敏纪律**：严禁记录密码、Cookie、答案键或学生作文原文；AI 预批失败原因经 `reasonOf()` 将可能被模型回显的作文正文替换为 `[作文]` 并截断至 200 字符；错误对象经 `serializeError()` 仅提取 `errName` / 截断后的 `errMessage` / `errCode` / `digest`。
+* **端到端 `x-request-id`**：[src/proxy.ts](../src/proxy.ts) 对所有非静态资源请求复用合法的入站 `x-request-id` 或生成 UUID，注入下游请求头与响应头；`action_failed`、`action_slow`、登录失败/锁定、`/api/assets/*` 401/502/503 与 `onRequestError` 均携带同一个 `requestId`。
+* **Next.js 未处理异常捕获**：[src/instrumentation.ts](../src/instrumentation.ts) 导出 `onRequestError`，记录被框架兜底但未进入自定义 `catch` 的 RSC / Route Handler / Action 异常，并递增 `exam_unhandled_request_errors_total`（日志路径剥离 query string，防止敏感参数入日志）。
+
+### 10.2 Prometheus 指标与安全边界
+
+[src/lib/metrics.ts](../src/lib/metrics.ts) 实现零依赖 Prometheus v0.0.4 文本导出，所有标签严格限制为低基数枚举，避免单副本 640 MiB Pod 出现时间序列膨胀。
+
+| 指标 | 类型 | 维度标签 | 观测问题 |
+|---|---|---|---|
+| `exam_action_total` / `exam_action_duration_seconds` | Counter / Histogram | `role`, `action`, `outcome` | 自动保存、交卷、批改等核心写操作成功率与 P95 延迟（超过 1 秒同时写 `action_slow` 日志） |
+| `exam_auth_events_total` | Counter | `actor`, `outcome` | 管理员/学生登录失败、暴力破解触发锁定（`locked`） |
+| `exam_asset_requests_total` / `exam_asset_origin_read_duration_seconds` | Counter / Histogram | `kind`, `status_class` | 听力音频与裁图请求分布、401/502/503 异常与 Garage S3 回源耗时 |
+| `exam_ai_draft_total` / `exam_ai_draft_duration_seconds` / `exam_ai_draft_queue_size` | Counter / Histogram / Gauge | `outcome` / `status` | AI 写作预批成功率、重试/失败量、模型耗时与队列积压 |
+| `exam_cache_entries` / `exam_cache_hits_total` / `exam_cache_misses_total` / `exam_cache_evictions_total` | Gauge / Counter | `cache` | 5 个进程内缓存（`papers`、`published_papers`、`published_slugs`、`active_students`、`assets`）命中率与驱逐情况 |
+| `exam_asset_cache_bytes` / `exam_asset_cache_max_bytes` | Gauge | — | 资源字节缓存水位，防止逼近 Pod 内存上限 |
+| `exam_db_pool_connections` | Gauge | `state` | PostgreSQL `pg.Pool` 总连接、空闲连接与等待队列（`waiting > 0` 说明池紧张） |
+| `exam_unhandled_request_errors_total` | Counter | `route_type` | Next.js `onRequestError` 捕获的未处理请求异常 |
+| `process_resident_memory_bytes` / `nodejs_heap_*` / `process_uptime_seconds` | Gauge | — | 进程 RSS/堆内存趋势与重启感知 |
+
+**公网暴露防护**：`HTTPRoute` 将公网 `exam.meirong.dev` 的 `/` 直接转发到应用，因此 `GET /api/metrics`（[src/app/api/metrics/route.ts](../src/app/api/metrics/route.ts)）强制鉴权：必须提供与环境变量 `METRICS_TOKEN`（不少于 16 字符，SHA-256 + `timingSafeEqual` 常量时间比对）匹配的 `Authorization: Bearer` 请求头，或持有有效管理员会话 Cookie，否则返回 `401`。当数据库异常时，`/api/metrics` 捕获 DB 采集错误并仍返回进程、内存、缓存与错误计数指标，确保故障期间监控不失明。
+
+---
+
+## 11. 核心架构决策记录（ADR）
 
 ### ADR-001：双驱动 Postgres（线上 `pg` + 本地/测试 `PGlite`）
 * **背景**：需要关系型事务、JSONB、部分索引与 `SKIP LOCKED`，同时希望开发者和测试零配置启动。
@@ -432,7 +464,7 @@ sequenceDiagram
 * **背景**：用户为小班学生，同一份卷子与裁剪图/音频高度共享，容器资源有限（640 MiB 内存上限）。
 * **决策**：Deployment 固定 1 副本，使用进程内 `TtlCache`（内容/学生）与 `ByteCache`（字节与 ETag），配合浏览器 `private` 缓存。
 * **否决方案**：Redis（增加额外部署、凭据与网络跳数，当前规模收益远小于运维成本）；Cloudflare 边缘缓存资源（会绕过鉴权泄露版权素材）。
-* **后果**：单节点内写入失效即时生效，内存与延迟极低；若未来扩多副本需先改造失效通知机制（见 §11.4）。
+* **后果**：单节点内写入失效即时生效，内存与延迟极低；若未来扩多副本需先改造失效通知机制（见 §12.4）。
 
 ### ADR-003：PostgreSQL 表即队列（`writing_ai_drafts` + `SKIP LOCKED`）
 * **背景**：写作 AI 预批是低频后台任务（每次 1–2 秒，单并发调用共享本地模型），需要重启不丢任务且不影响交卷成功率。
@@ -464,26 +496,32 @@ sequenceDiagram
 * **否决方案**：k8s initContainer 或应用启动自动迁移（放大镜像权限与回滚风险）。
 * **后果**：迁移与发版解耦、回滚镜像通常无需回滚数据库；要求开发者严格遵守 `release-log.md` 的先迁移后换 pin 顺序。
 
+### ADR-008：零依赖内置可观测性（JSON 日志 + `/api/metrics`）
+* **背景**：Pod 内存上限 640 MiB 且需同时构建 `linux/amd64` + `linux/arm64`；集群已有 Loki 与 Prometheus，只需应用产出标准 JSON 日志与 Prometheus 文本指标。
+* **决策**：以 ~220 行纯 TypeScript 实现 `logger.ts`（单行 JSON）与 `metrics.ts`（Prometheus v0.0.4 Counter/Histogram/Gauge），配合 `proxy.ts` 的 `x-request-id`、Next.js 16 `onRequestError` 与带 Bearer/管理员鉴权的 `/api/metrics`。
+* **否决方案**：引入 `pino` + `prom-client` + `@opentelemetry/*` 全套（增加数十 MB 依赖、多架构原生编译风险和额外内存常驻，在单副本场景下过度工程化）。
+* **后果**：零依赖体积增量、无冷启动开销、不阻断 CLI 脚本运行；若未来拆分为多服务微服务体系再引入 OpenTelemetry 分布式追踪。
+
 ---
 
-## 11. 常见扩展指南
+## 12. 常见扩展指南
 
-### 11.1 新增一种题型
+### 12.1 新增一种题型
 1. 在 [src/schema/content.ts](../src/schema/content.ts) 的 `ITEM_TYPES`、`ItemPrompt`、`ANSWER_KIND_FOR_TYPE` 中新增定义。
 2. 运行 `pnpm typecheck` —— 编译器会直接指向 [src/schema/item-types.ts](../src/schema/item-types.ts)，补齐该题型的注册表项。
 3. 如涉及新的判分/规范化规则，更新 [src/grading/grade.ts](../src/grading/grade.ts) 与 `normalize.ts` 并补充单元测试（pre-commit 会强制要求带测试）。
 4. 补充学生端渲染（[src/features/student/QuestionViews.tsx](../src/features/student/QuestionViews.tsx)）、管理端编辑（[src/features/admin/ItemEditor.tsx](../src/features/admin/ItemEditor.tsx)）与结果展示（[src/features/results/AttemptResultView.tsx](../src/features/results/AttemptResultView.tsx)）。
 
-### 11.2 新增管理端页面
+### 12.2 新增管理端页面
 1. 在 `src/app/admin/<route>/page.tsx` 创建页面，数据读取组件放入 `<Suspense>` 内，入口调用 `await requireAdmin()`。
 2. 在 [src/features/admin/help/content.ts](../src/features/admin/help/content.ts) 的 `PAGE_HELP` 中新增页面条目并在页面标题下挂 `<PageHelp page="..." />`（否则 `content.test.ts` 会失败）。
 
-### 11.3 修改数据库 Schema
+### 12.3 修改数据库 Schema
 1. 修改 [src/db/schema.ts](../src/db/schema.ts)（尽量保持增量向后兼容，支持不停机回滚）。
 2. 运行 `pnpm db:generate` 生成迁移并运行 `pnpm db:check` 校验一致性。
 3. 在同一个提交里更新 [docs/release-log.md](release-log.md) 的「待发布」节，写明迁移内容、部署顺序与回滚说明。
 
-### 11.4 未来若扩展至多副本的演进路径
+### 12.4 未来若扩展至多副本的演进路径
 当前单副本已充分满足班级并发需求；若未来需要水平扩展：
 1. **缓存跨实例失效**：将 `invalidateContent(db)` 与 `setStudentDisabled` 接入 PostgreSQL `LISTEN/NOTIFY` 广播通道（零新组件），或替换为 Next.js 16 `"use cache"` + `cacheTag` 配合共享缓存后端（如 Redis / Valkey）。
 2. **AI 预批队列**：`writing_ai_drafts` 已使用 `FOR UPDATE SKIP LOCKED`，天然支持多副本安全竞争，无需改动队列协议。

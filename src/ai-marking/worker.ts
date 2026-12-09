@@ -4,6 +4,8 @@ import type { Db } from "@/db";
 import { attempts, responses } from "@/db/schema";
 import { isBlank, writingMax } from "@/grading/grade";
 import { DraftOutput, MARK_SYSTEM, PROMPT_VERSION, draftRequest, scaleScore, type DraftRequestInput } from "@/grading/prompts/mark-writing";
+import { logger, serializeError } from "@/lib/logger";
+import { metrics } from "@/lib/metrics";
 import type { LlmClient } from "@/llm/client";
 import { MARK_MAX_TOKENS, POLL_MS } from "./config";
 import { claimNext, dropDraft, failDraft, finishDraft, recoverStale, type DraftKey } from "./queue";
@@ -56,11 +58,14 @@ function reasonOf(e: unknown, answer: string): string {
 export async function processOne(db: Db, client: LlmClient, clock: () => Date = () => new Date()): Promise<boolean> {
   const row = await claimNext(db, clock());
   if (!row) return false;
+  const start = performance.now();
   let answerForRedaction = "";
   try {
     const loaded = await loadDraftInput(db, row);
     if (loaded.kind === "skip") {
       await dropDraft(db, row);
+      metrics.aiDraftTotal.inc({ outcome: "skipped" });
+      logger.info("ai_draft_skipped", { attemptId: row.attemptId, itemId: row.itemId });
       return true;
     }
     answerForRedaction = loaded.input.answer;
@@ -79,8 +84,26 @@ export async function processOne(db: Db, client: LlmClient, clock: () => Date = 
       },
       clock(),
     );
+    const elapsedMs = Math.max(0, performance.now() - start);
+    metrics.aiDraftTotal.inc({ outcome: "done" });
+    metrics.aiDraftDuration.observe({}, elapsedMs / 1000);
+    logger.info("ai_draft_done", {
+      attemptId: row.attemptId,
+      itemId: row.itemId,
+      model: client.model,
+      scored: loaded.scored,
+      tries: row.tries,
+      durationMs: Math.round(elapsedMs),
+    });
   } catch (e) {
-    await failDraft(db, row, reasonOf(e, answerForRedaction), clock());
+    const reason = reasonOf(e, answerForRedaction);
+    const nextStatus = await failDraft(db, row, reason, clock());
+    const durationMs = Math.round(Math.max(0, performance.now() - start));
+    const outcome = nextStatus === "failed" ? "failed" : "retry";
+    metrics.aiDraftTotal.inc({ outcome });
+    const fields = { attemptId: row.attemptId, itemId: row.itemId, tries: row.tries, nextStatus, durationMs, reason };
+    if (nextStatus === "failed") logger.error("ai_draft_failed", fields);
+    else logger.warn("ai_draft_retry", fields);
   }
   return true;
 }
@@ -103,7 +126,9 @@ export function createWorker(opts: {
 }): Worker {
   const pollMs = opts.pollMs ?? POLL_MS;
   const clock = opts.clock ?? (() => new Date());
-  const log = opts.log ?? ((message, e) => console.error(`[ai-marking] ${message}`, e ?? ""));
+  const log =
+    opts.log ??
+    ((message, e) => logger.error("ai_worker_pass_failed", { message, ...(e !== undefined ? serializeError(e) : {}) }));
   let started = false;
   let stopped = false;
   const sleepers = new Set<() => void>();
@@ -128,7 +153,10 @@ export function createWorker(opts: {
       let worked = false;
       try {
         const db = await opts.getDb();
-        if (index === 0) await recoverStale(db, clock());
+        if (index === 0) {
+          const recovered = await recoverStale(db, clock());
+          if (recovered > 0) logger.warn("ai_draft_recovered", { count: recovered });
+        }
         worked = await processOne(db, opts.client, clock);
       } catch (e) {
         log("a pass failed", e);

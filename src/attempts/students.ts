@@ -2,7 +2,7 @@ import { randomBytes, scrypt as scryptCb, timingSafeEqual } from "node:crypto";
 import { promisify } from "node:util";
 import { asc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
-import { TtlCache } from "@/cache/ttl-cache";
+import { TtlCache, type CacheStats } from "@/cache/ttl-cache";
 import type { Db } from "@/db";
 import { isPgErrorCode } from "@/db/errors";
 import { students } from "@/db/schema";
@@ -143,6 +143,10 @@ export async function authenticateStudent(db: Db, username: string, password: st
     return { ok: false, reason: "locked", until };
   }
   return { ok: false, reason: "invalid" };
+}
+
+export function getActiveStudentCacheStats(db: Db): CacheStats | null {
+  return activeStudentCaches.get(db)?.stats() ?? null;
 }
 
 export function getActiveStudent(db: Db, id: number): Promise<ActiveStudent | null> {

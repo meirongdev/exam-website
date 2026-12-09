@@ -1,5 +1,6 @@
 import "server-only";
 import { getDb } from "@/db";
+import { logger, serializeError } from "@/lib/logger";
 import { createLlmClient } from "@/llm/client";
 import { aiMarkingConfig, aiMarkingEnabled } from "./config";
 import { createWorker, type Worker } from "./worker";
@@ -16,7 +17,11 @@ export function startAiMarking(): void {
   if (!holder.__examAiWorker) {
     const client = createLlmClient(config.llm);
     holder.__examAiWorker = createWorker({ getDb, client, concurrency: config.concurrency });
-    console.log(`[ai-marking] worker started: ${client.description}, ${config.concurrency} at a time`);
+    logger.info(
+      "ai_worker_started",
+      { model: client.description, concurrency: config.concurrency },
+      `[ai-marking] worker started: ${client.description}, ${config.concurrency} at a time`,
+    );
   }
   holder.__examAiWorker.start();
 }
@@ -28,6 +33,6 @@ export function kickAiMarking(): void {
     startAiMarking();
     holder.__examAiWorker?.wake();
   } catch (e) {
-    console.error("[ai-marking] could not wake the worker", e);
+    logger.error("ai_worker_wake_failed", serializeError(e));
   }
 }

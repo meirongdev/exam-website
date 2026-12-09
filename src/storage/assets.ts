@@ -1,5 +1,8 @@
 import path from "node:path";
-import { ByteCache, type CachedAsset } from "./byte-cache";
+import { performance } from "node:perf_hooks";
+import { logger } from "@/lib/logger";
+import { metrics } from "@/lib/metrics";
+import { ByteCache, type ByteCacheStats, type CachedAsset } from "./byte-cache";
 import { createFsStore } from "./fs-store";
 import { createS3Client, createS3Store, s3ConfigFromEnv } from "./s3-store";
 import { isImmutableKey, MAX_SERVED_ENTRY_BYTES, mimeFor, normalizeAssetKey, type AssetStore } from "./store";
@@ -60,13 +63,38 @@ export async function readAsset(rel: string): Promise<Buffer> {
   return store().read(normalizeAssetKey(rel));
 }
 
+export type AssetKind = "crop" | "audio" | "page" | "other";
+
+export function assetKindOf(key: string): AssetKind {
+  if (/^tests\/[^/]+\/crops\//.test(key)) return "crop";
+  if (/^tests\/[^/]+\/audio\//.test(key)) return "audio";
+  if (/^tests\/[^/]+\/pages\//.test(key)) return "page";
+  return "other";
+}
+
+export function getAssetCacheStats(): ByteCacheStats | null {
+  return served?.stats() ?? null;
+}
+
 /**
  * For the HTTP route: like readAsset, but from the in-memory cache when it can, with a
  * validator for 304 responses. Throws AssetNotFoundError when there is no such asset.
  */
 export async function readAssetForServing(rel: string): Promise<CachedAsset> {
   const key = normalizeAssetKey(rel);
-  return servedCache().get(key, () => store().read(key), isImmutableKey(key) ? { ttlMs: IMMUTABLE_TTL_MS } : {});
+  const kind = assetKindOf(key);
+  return servedCache().get(
+    key,
+    async () => {
+      const t0 = performance.now();
+      const buf = await store().read(key);
+      const durationMs = Math.round((performance.now() - t0) * 10) / 10;
+      metrics.assetOriginReadDuration.observe({ kind }, durationMs / 1000);
+      logger.info("asset_origin_read", { kind, bytes: buf.length, durationMs });
+      return buf;
+    },
+    isImmutableKey(key) ? { ttlMs: IMMUTABLE_TTL_MS } : {},
+  );
 }
 
 /** Removes one asset. Removing one that is not there is not an error. */

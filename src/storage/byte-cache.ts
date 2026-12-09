@@ -21,11 +21,16 @@ export function etagOf(data: Buffer): string | undefined {
  * `maxEntryBytes` is served but not kept. Concurrent misses for one key share one
  * read, and a delete during a read keeps that read's result out of the cache.
  */
+export type ByteCacheStats = { entries: number; bytes: number; maxBytes: number; hits: number; misses: number; evictions: number };
+
 export class ByteCache {
   private readonly entries = new Map<string, { asset: CachedAsset; expires: number }>();
   private readonly inflight = new Map<string, Promise<CachedAsset>>();
   private bytes = 0;
   private generation = 0;
+  private hits = 0;
+  private misses = 0;
+  private evictions = 0;
   private readonly now: () => number;
 
   constructor(private readonly opts: { maxBytes: number; maxEntryBytes: number; ttlMs: number; now?: () => number }) {
@@ -36,11 +41,13 @@ export class ByteCache {
   async get(key: string, load: () => Promise<Buffer>, opts: { ttlMs?: number } = {}): Promise<CachedAsset> {
     const hit = this.entries.get(key);
     if (hit && hit.expires > this.now()) {
+      this.hits += 1;
       this.entries.delete(key); // most recently used goes last
       this.entries.set(key, hit);
       return hit.asset;
     }
     if (hit) this.drop(key);
+    this.misses += 1;
 
     const running = this.inflight.get(key);
     if (running) return running;
@@ -75,6 +82,17 @@ export class ByteCache {
     return this.bytes;
   }
 
+  stats(): ByteCacheStats {
+    return {
+      entries: this.entries.size,
+      bytes: this.bytes,
+      maxBytes: this.opts.maxBytes,
+      hits: this.hits,
+      misses: this.misses,
+      evictions: this.evictions,
+    };
+  }
+
   private drop(key: string): void {
     const e = this.entries.get(key);
     if (!e) return;
@@ -88,6 +106,9 @@ export class ByteCache {
     this.drop(key);
     this.entries.set(key, { asset, expires: this.now() + ttlMs });
     this.bytes += size;
-    while (this.bytes > this.opts.maxBytes) this.drop(this.entries.keys().next().value as string);
+    while (this.bytes > this.opts.maxBytes) {
+      this.drop(this.entries.keys().next().value as string);
+      this.evictions += 1;
+    }
   }
 }

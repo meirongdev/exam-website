@@ -124,6 +124,17 @@ export async function draftsOfAttempt(db: Db, attemptId: number): Promise<Map<nu
   return new Map(rows.map((r) => [r.itemId, r]));
 }
 
+/** For /api/metrics: current draft row count per status (`pending`, `running`, `done`, `failed`). */
+export async function countDraftsByStatus(db: Db): Promise<Record<AiDraftStatus, number>> {
+  const rows = await db
+    .select({ status: writingAiDrafts.status, n: sql<number>`count(*)::int` })
+    .from(writingAiDrafts)
+    .groupBy(writingAiDrafts.status);
+  const out: Record<AiDraftStatus, number> = { pending: 0, running: 0, done: 0, failed: 0 };
+  for (const r of rows) out[r.status] = r.n;
+  return out;
+}
+
 /** For the paper list: on each paper, how many submitted attempts have an answer with a finished draft that the teacher has not marked yet. */
 export async function countAttemptsWithDraftReadyByPaper(db: Db): Promise<Map<number, number>> {
   const rows = await db
