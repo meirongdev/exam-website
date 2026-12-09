@@ -2,6 +2,7 @@
 
 import { useActionState, useState, useTransition } from "react";
 import { createStudentAction, resetStudentPasswordAction, setStudentDisabledAction, unlockStudentAction, type ActionResult } from "@/app/admin/actions";
+import { callAction } from "@/lib/client-action";
 
 const input = "rounded border border-slate-300 px-2 py-1.5 text-sm";
 
@@ -44,16 +45,16 @@ export function StudentRowActions({ id, disabled, locked }: { id: number; disabl
         className="text-sm text-slate-700 underline"
         onClick={() => {
           const pw = window.prompt("新密码（至少 6 位）");
-          if (pw) start(async () => setResult(await resetStudentPasswordAction(id, pw)));
+          if (pw) start(async () => setResult(await callAction(() => resetStudentPasswordAction(id, pw))));
         }}
       >
         重置密码
       </button>
-      <button type="button" disabled={pending} className="text-sm text-slate-700 underline" onClick={() => start(async () => setResult(await setStudentDisabledAction(id, !disabled)))}>
+      <button type="button" disabled={pending} className="text-sm text-slate-700 underline" onClick={() => start(async () => setResult(await callAction(() => setStudentDisabledAction(id, !disabled))))}>
         {disabled ? "启用" : "停用"}
       </button>
       {locked && (
-        <button type="button" disabled={pending} className="text-sm text-slate-700 underline" onClick={() => start(async () => setResult(await unlockStudentAction(id)))}>
+        <button type="button" disabled={pending} className="text-sm text-slate-700 underline" onClick={() => start(async () => setResult(await callAction(() => unlockStudentAction(id))))}>
           解除锁定
         </button>
       )}

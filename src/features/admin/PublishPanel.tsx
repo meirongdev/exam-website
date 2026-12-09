@@ -2,6 +2,7 @@
 
 import { useState, useTransition } from "react";
 import { publishPaper, unpublishPaper, type ActionResult } from "@/app/admin/actions";
+import { callAction } from "@/lib/client-action";
 
 export type Blocker = { itemId: number | null; label: string; message: string };
 
@@ -18,7 +19,7 @@ export function PublishPanel({
 }) {
   const [result, setResult] = useState<ActionResult | null>(null);
   const [pending, start] = useTransition();
-  const run = (fn: (id: number) => Promise<ActionResult>) => start(async () => setResult(await fn(paperId)));
+  const run = (fn: (id: number) => Promise<ActionResult>) => start(async () => setResult(await callAction(() => fn(paperId))));
 
   return (
     <section className="rounded-lg border border-slate-200 bg-white p-4">

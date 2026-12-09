@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useTransition } from "react";
+import { callAction } from "@/lib/client-action";
 import { retryAction } from "./actions";
 
 export function RetryButtons({ attemptId, hasWrong }: { attemptId: number; hasWrong: boolean }) {
@@ -8,7 +9,7 @@ export function RetryButtons({ attemptId, hasWrong }: { attemptId: number; hasWr
   const [pending, start] = useTransition();
   const run = (which: "wrong" | "all") =>
     start(async () => {
-      const res = await retryAction(attemptId, which);
+      const res = await callAction(() => retryAction(attemptId, which));
       if (res && !res.ok) setError(res.error);
     });
   return (

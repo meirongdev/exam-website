@@ -2,7 +2,8 @@
 
 import { useState, useTransition } from "react";
 import { savePart, type ActionResult } from "@/app/admin/actions";
-import type { PartRow } from "@/content/repository";
+import type { PartRow } from "@/content/types";
+import { callAction } from "@/lib/client-action";
 
 const input = "w-full rounded border border-slate-300 px-2 py-1 text-sm disabled:bg-slate-50";
 
@@ -27,12 +28,14 @@ export function PartEditor({ part, locked }: { part: PartRow; locked: boolean })
         return;
       }
       setResult(
-        await savePart(part.id, {
-          instructions,
-          context: context || null,
-          stimulus: parsed as never,
-          example: exText.trim() && exAnswer.trim() ? { text: exText, answer: exAnswer } : null,
-        }),
+        await callAction(() =>
+          savePart(part.id, {
+            instructions,
+            context: context || null,
+            stimulus: parsed as never,
+            example: exText.trim() && exAnswer.trim() ? { text: exText, answer: exAnswer } : null,
+          }),
+        ),
       );
     });
 

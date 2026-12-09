@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useContext, type ReactNode } from "react";
+import { createContext, memo, useContext, useMemo, type ReactNode } from "react";
 import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 
@@ -27,16 +27,20 @@ const remarkPlugins = [remarkGfm];
 /**
  * Renders exam Markdown with each `{{n}}` gap replaced by `renderGap(n)`
  * (an inline select or input), or by a numbered blank when no renderer is given.
+ * The parsed Markdown subtree is memoized on `body`, so typing into an inline gap
+ * updates only the `<Code>` context consumers without re-parsing Markdown.
  */
-export function Passage({ body, renderGap }: { body: string; renderGap?: RenderGap }) {
-  const text = body.replace(/\{\{(\d+)\}\}/g, "`§$1`");
-  return (
-    <GapContext value={renderGap}>
+export const Passage = memo(function Passage({ body, renderGap }: { body: string; renderGap?: RenderGap }) {
+  const markdown = useMemo(() => {
+    const text = body.replace(/\{\{(\d+)\}\}/g, "`§$1`");
+    return (
       <div className="prose-exam">
         <Markdown remarkPlugins={remarkPlugins} components={components}>
           {text}
         </Markdown>
       </div>
-    </GapContext>
-  );
-}
+    );
+  }, [body]);
+
+  return <GapContext value={renderGap}>{markdown}</GapContext>;
+});

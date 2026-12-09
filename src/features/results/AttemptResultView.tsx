@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import type { AttemptResult } from "@/attempts/service";
+import type { AttemptResult } from "@/attempts/types";
 import { statusLabel, t } from "@/features/student/copy";
 
 /**

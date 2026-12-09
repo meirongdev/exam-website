@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useTransition } from "react";
+import { callAction } from "@/lib/client-action";
 import { startAttemptAction } from "./actions";
 import { t } from "./copy";
 
@@ -20,7 +21,7 @@ export function StartForm({ paperId, durationMin, parts }: { paperId: number; du
       onSubmit={(e) => {
         e.preventDefault();
         start(async () => {
-          const res = await startAttemptAction({ paperId, mode, partNumbers: mode === "practice" ? selected : undefined });
+          const res = await callAction(() => startAttemptAction({ paperId, mode, partNumbers: mode === "practice" ? selected : undefined }));
           if (res && !res.ok) setError(res.error);
         });
       }}

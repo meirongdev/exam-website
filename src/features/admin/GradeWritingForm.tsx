@@ -3,6 +3,7 @@
 import { useId, useState, useTransition } from "react";
 import { gradeWritingAction, requestAiDraftAction, type ActionResult } from "@/app/admin/actions";
 import type { AiDraftView } from "@/ai-marking/view";
+import { callAction } from "@/lib/client-action";
 
 const ai = {
   title: "AI 草稿",
@@ -55,7 +56,7 @@ export function GradeWritingForm({
 
   const ask = () =>
     startAsking(async () => {
-      setAskResult(await requestAiDraftAction(attemptId, itemId));
+      setAskResult(await callAction(() => requestAiDraftAction(attemptId, itemId)));
     });
 
   return (
@@ -144,7 +145,13 @@ export function GradeWritingForm({
         onSubmit={(e) => {
           e.preventDefault();
           const raw = scoreText.trim();
-          start(async () => setResult(await gradeWritingAction(attemptId, itemId, { score: raw === "" ? Number.NaN : Number(raw), feedback: comment.trim() === "" ? null : comment })));
+          start(async () =>
+            setResult(
+              await callAction(() =>
+                gradeWritingAction(attemptId, itemId, { score: raw === "" ? Number.NaN : Number(raw), feedback: comment.trim() === "" ? null : comment }),
+              ),
+            ),
+          );
         }}
       >
         <div className="flex flex-wrap items-end gap-3">
