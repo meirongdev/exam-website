@@ -32,51 +32,71 @@
 
 ## 待发布
 
-状态：准备中。下一版是第 6 版。
+状态：空。下一版是第 7 版。
 
 ### 变更
+### 数据库迁移
+### 部署步骤（按顺序）
+### 验证
+### 回滚
+### 已知遗留
+
+---
+
+## 已发布
+
+### 第 6 版 · `sha-d58c44e` · 2026-12-09
+
+- 镜像：`ghcr.io/meirongdev/exam-website:sha-d58c44eccd1e802471fd02fb77b783d17ab4bee7@sha256:782f3bb8c4b24377768ef3a44e5b339ef23dec6ebf99788edca177d03f9a4984`
+- homelab 提交：`670bcd5b`（2026-12-09 16:23:14 +0800，换镜像 pin；清单只改了这一行）　应用提交：`74fc149..d58c44e`（`0731eb6` 后端性能与领域模块化、`f46179b` 前端拆分/错误边界/架构守卫、`4eadc3b` 架构文档与 ADR、`d58c44e` 零依赖可观测性）
+- **现在线上跑的就是这一版。**
+
+#### 变更
 
 - **数据库与服务端性能优化**：
   - 交卷（`submitAttempt`）和练习检查（`checkItems`）改为单条批量 `INSERT ... ON CONFLICT DO UPDATE`，交卷写入包在同一事务内；自动保存（`saveResponse`）在更新答案时通过带条件的 `ON CONFLICT DO UPDATE ... WHERE checked = false` 原子合并查改。
   - 新增精简的单卷查询 `loadSinglePaper`（并行查卷头/Part/Item，不加载整页扫描 `assets` 与兄弟卷）；去除 `getAttemptDetail` 与 `gradeWriting` 中的重复 `loadPaper` 查询；`listPublishedPapers` 的已发布试卷元数据与题数进进程内共享缓存（仅含学生安全元数据，变更时随 `invalidateContent` 立即失效）；管理后台首页和成绩页独立查询改为 `Promise.all` 并行。
   - `getActiveStudent` 增加按 `Db` 隔离的短 TTL 进程内缓存（30 秒，`setStudentDisabled` 立即失效，保持停用即时踢出），`getCurrentStudent` 增加 `React.cache` 单次渲染去重。
   - `/api/assets/*` 响应体改为零拷贝 `Uint8Array` 视图，避免每次请求整块拷贝缓存中的图片/音频字节。
-- **前端答题页性能优化与拆分**：
+- **架构模块化、前端拆分与异常处理加固**：
+  - 题型能力收敛为编译期穷尽注册表（`src/schema/item-types.ts`）；`src/attempts/` 按子域拆分为 `types`/`helpers`/`listing`/`session`/`results`/`service`；受保护 Server Actions 统一经 `src/lib/action.ts`（显式 `retryable` 分级 + `unstable_rethrow`），客户端经 `src/lib/client-action.ts` 兜底网络中断；动态路由参数统一 `parsePgId` 校验（越界返回 404）；`getDb()` 启动失败不再缓存永久失败 Promise；新增 `error.tsx` / `admin/error.tsx` / `global-error.tsx` / `not-found.tsx` 与 `src/architecture.test.ts` 模块边界守卫。
   - 将 824 行 `Player.tsx` 拆分为 `ExamTimer.tsx`、`useAutosave.ts`、`QuestionViews.tsx`、`ReviewDialog.tsx` 与精简后的 `Player.tsx`；倒计时状态收敛到独立 `ExamTimer` 内，消除考试模式下每秒全树重渲染和每次按键重建定时器的问题；`Passage` 缓存已解析的 Markdown 子树。
+  - 补充 [`docs/architecture.md`](architecture.md)（真实架构、9 表 ER 图、索引表、关键时序、ADR 与扩展指南）。
 - **可观测性（零新增依赖）**：
   - 全链路服务端日志统一为单行 JSON（`src/lib/logger.ts`，受 `LOG_LEVEL` 控制，默认 `info`），供集群 Loki 直接 `| json` 检索；`src/proxy.ts` 为每个请求生成或透传 `x-request-id` 并写回响应头，关联服务端错误日志；接入 Next.js 16 `instrumentation.ts` 的 `onRequestError` 捕获未处理服务端异常。
   - 新增认证保护的 Prometheus 指标端点 `GET /api/metrics`（`src/lib/metrics.ts` + `src/app/api/metrics/route.ts`），支持 `Authorization: Bearer <METRICS_TOKEN>` 或管理员会话，未认证一律 401；暴露 Server Action 吞吐/耗时、登录与锁定事件、`/api/assets/*` 请求与回源耗时、AI 写作预批结果与队列深度、进程内存、PostgreSQL 连接池状态以及 5 个进程内缓存的命中/未命中/驱逐统计。
 
-### 数据库迁移
+#### 数据库迁移
 
-`0007_performance_indexes`：新增 4 条纯增量索引（`assets_test_kind`、`attempts_student_paper`、`attempts_paper_id`、以及 `responses_manual_ungraded` 部分索引）。向后兼容，旧镜像不受影响；部署前需先执行 `pnpm db:migrate`。
+`0007_performance_indexes`：新增 4 条纯增量索引（`assets_test_kind`、`attempts_student_paper`、`attempts_paper_id`、以及 `responses_manual_ungraded` 部分索引）。向后兼容，**已先于换镜像对线上 `exam` 库执行并回读**：迁移记录 8 条，4 条新索引全部存在；临时 Vault 角色吊销后回读 `pg_roles` 确认计数为 0；迁移后、换镜像前第 5 版 `/api/health` 保持 200。
 
-### 部署步骤（按顺序）
+#### 部署步骤（实际做的）
 
-1. 推送 `main`，确认 `ci` 与 `image` 工作流通过。
-2. **[集群]** 对线上 `exam` 库执行 `pnpm db:migrate`（用 Vault 动态凭据 `database/creds/exam`，迁完按 `lease_id` 吊销租约），回读确认迁移记录到 8 条且 4 条新索引存在。
-3. **[集群]** homelab 仓库把 `exam-website.yaml` 的镜像 pin 换成新版本的多架构 index digest，push 等 ArgoCD 同步。无必填新环境变量（可选新增 `LOG_LEVEL` 默认 `info`；若需 Prometheus 抓取 `/api/metrics`，在 homelab Secret 补 `METRICS_TOKEN` 并配置 ServiceMonitor / ScrapeConfig，不设时仅管理员会话可访问）。
+1. 推送 `main`（`74fc149..d58c44e`），`pre-push`（`pnpm check`）与 GitHub Actions `ci`（`48252761471`）、`image`（`48252761579`）均通过；从 GHCR 匿名拉取清单核对多架构 index digest（含 `linux/arm64` 与 `linux/amd64`）。
+2. **[集群]** 经 `kubectl --context k3s-homelab -n databases port-forward svc/apps-pg 15432:5432`，用 Vault 动态凭据 `database/creds/exam`（临时角色 `v-exam-16e3205L-1796804389`）运行 `scripts/migrate.ts` 并回读验证 8 条迁移与 4 条新索引，随后按单条 `lease_id` 吊销租约并核对临时角色已移除。
+3. **[集群]** homelab `670bcd5b`：仅更新 `k8s/helm/manifests/personal-services/exam-website.yaml` 的镜像 pin（未加新必填环境变量，`METRICS_TOKEN` 暂未配置，保持仅管理员会话可访问 `/api/metrics`），`just check` 通过后 push；ArgoCD 自动同步并完成零中断滚动更新。
 
-### 验证
+#### 验证
 
-待部署后填写。
+- 发布前（本地与 CI，已验证）：`pnpm check`（gitleaks 全历史 41 commits 0 leaks、`eslint`、`next typegen && tsc --noEmit`、`vitest run` 52 个测试文件 685 passed / 6 skipped、`drizzle-kit check`）全部通过；GitHub Actions `image` 工作流在 `ubuntu-24.04-arm` 与 `ubuntu-latest` 上分别完成原生 `docker build` 与真实 PostgreSQL 冒烟测试（`scripts/smoke-image.sh`）；GHCR 匿名请求多架构 manifest 返回 200 且 `Docker-Content-Digest` 与 pin 一致。
+- 部署后（2026-12-09，已验证）：ArgoCD `personal-services` 与 `gateway` 均为 `Synced + Healthy`（修订 `670bcd5bcb23da51738277401f93b18aa158e55f`）；滚动更新完成，仅剩新 Pod `exam-website-7f7b975846-gjxst`（1/1 Running、重启 0 次、镜像与 pin 一致）；Pod 日志确认输出单行 JSON `ai_worker_started`（`[ai-marking] worker started: studio/main @ litellm.litellm.svc.cluster.local:4000, 1 at a time`）及带 `requestId` 的 `asset_access_denied`；公网 `https://exam.meirong.dev` 探查全部带 `x-request-id` 响应头：`/api/health` 200、`/api/health/live` 200、`/api/metrics` 401（`Cache-Control: no-store`）、`/` 307 到 `/login`、`/admin/help` 307 到 `/admin/login`、`/api/assets/tests/smoke/crops/a.png` 401。
+- **未验证**：管理员/学生登录后的页面交互与新拆分答题器真机体验；`/api/metrics` 认证后的 200 抓取输出（线上尚未配 `METRICS_TOKEN` 与 Prometheus ScrapeConfig）；本地 Playwright `pnpm test:e2e`（受限于构建环境回环端口限制，本次未在本地跑 e2e）。
 
-### 回滚
+#### 回滚
 
-`git revert` homelab 换镜像 pin 的提交即可回到第 5 版。迁移 `0007` 只增加索引，旧镜像兼容，不需要回滚数据库。
+`git revert 670bcd5b`（homelab 仓库）并 push 即可回到第 5 版。迁移 `0007_performance_indexes` 只增加索引，旧镜像兼容，不需要回滚数据库。
 
-### 已知遗留
+#### 已知遗留
 
+- 如需 Prometheus 自动抓取 `GET /api/metrics`，后续在 Vault `secret/homelab/exam-website` 补充 `metrics_token`、在 `exam-website.yaml` 的 ExternalSecret 映射 `METRICS_TOKEN` 并添加对应的 ServiceMonitor / ScrapeConfig。
 
 ---
-
-## 已发布
 
 ### 第 5 版 · `sha-c957a77` · 2026-12-09
 
 - 镜像：`ghcr.io/meirongdev/exam-website:sha-c957a77c75ae6bca1fab647aff7701995e48fb90@sha256:eee29b8d42632d9735566debfc9a6a417bebb8ca45c3c8cdbac2a64f34f39c0f`
 - homelab 提交：`6f9960e1`（2026-12-09 06:25:35 +0800，换镜像 pin；清单只改了这一行）　应用提交：`774ba20..c957a77`（`8ef2321` 应用侧、`c957a77` 离线流水线；中间的 `18fdba4` 只是第 4 版的记录）
-- **现在线上跑的就是这一版。18 套听力音频（90 个 Part）已链接到各自的听力卷，18 份听力卷已于 2026-12-09 发布，学生可以开始做听力。**见部署步骤第 6 步：发布是你的决定，在还没有任何人听过这些音频的情况下做的。
+- 18 套听力音频（90 个 Part）已链接到各自的听力卷，18 份听力卷已于 2026-12-09 发布，学生可以开始做听力。见部署步骤第 6 步：发布是你的决定，在还没有任何人听过这些音频的情况下做的。
 
 #### 变更
 
