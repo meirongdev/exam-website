@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { BAND_MAX, DraftOutput, MAX_ANSWER_CHARS, draftRequest, neutralise, scaleScore, type DraftRequestInput } from "./mark-writing";
+import { CRITERION_MAX, DraftOutput, MARK_SYSTEM, MAX_ANSWER_CHARS, TOTAL_MAX, draftRequest, draftTotal, neutralise, scaleScore, type DraftRequestInput } from "./mark-writing";
 
 const base: DraftRequestInput = { task: "Write an email to Sam.", minWords: 25, notes: null, modelAnswer: null, answer: "Hi Sam, come to my party." };
 const text = (input = base) => {
@@ -38,31 +38,47 @@ describe("draftRequest", () => {
 });
 
 describe("DraftOutput", () => {
-  const ok = { coveredPoints: ["when"], errors: [{ text: "I birthday", fix: "My birthday" }], score: 4, feedback: "写得不错。" };
+  const ok = { coveredPoints: ["when"], errors: [{ text: "I birthday", fix: "My birthday" }], content: 4, organisation: 3, language: 5, feedback: "写得不错。" };
 
   it("accepts a well-formed draft", () => {
     expect(DraftOutput.parse(ok)).toEqual(ok);
   });
 
   it("rejects what cannot be a mark or a comment", () => {
-    expect(DraftOutput.safeParse({ ...ok, score: BAND_MAX + 1 }).success).toBe(false);
-    expect(DraftOutput.safeParse({ ...ok, score: 3.5 }).success).toBe(false);
-    expect(DraftOutput.safeParse({ ...ok, score: -1 }).success).toBe(false);
+    for (const c of ["content", "organisation", "language"] as const) {
+      expect(DraftOutput.safeParse({ ...ok, [c]: CRITERION_MAX + 1 }).success).toBe(false);
+      expect(DraftOutput.safeParse({ ...ok, [c]: 3.5 }).success).toBe(false);
+      expect(DraftOutput.safeParse({ ...ok, [c]: -1 }).success).toBe(false);
+      expect(DraftOutput.safeParse({ ...ok, [c]: undefined }).success).toBe(false);
+    }
     expect(DraftOutput.safeParse({ ...ok, feedback: "" }).success).toBe(false);
     expect(DraftOutput.safeParse({ ...ok, errors: Array(6).fill(ok.errors[0]) }).success).toBe(false);
+  });
+
+  it("asks for the three A2 Key scales", () => {
+    for (const c of ["content:", "organisation:", "language:"]) expect(MARK_SYSTEM).toContain(c);
+  });
+});
+
+describe("draftTotal", () => {
+  it("adds content, organisation and language: 5 + 5 + 5 is the full 15", () => {
+    expect(TOTAL_MAX).toBe(15);
+    expect(draftTotal({ content: 5, organisation: 5, language: 5 })).toBe(TOTAL_MAX);
+    expect(draftTotal({ content: 4, organisation: 3, language: 5 })).toBe(12);
+    expect(draftTotal({ content: 0, organisation: 0, language: 0 })).toBe(0);
   });
 });
 
 describe("scaleScore", () => {
-  it("keeps the mark as it is when the item is out of 5", () => {
-    expect([0, 1, 2, 3, 4, 5].map((b) => scaleScore(b, 5))).toEqual([0, 1, 2, 3, 4, 5]);
+  it("keeps the total as it is when the item is out of 15", () => {
+    expect([0, 1, 7, 12, 15].map((t) => scaleScore(t, 15))).toEqual([0, 1, 7, 12, 15]);
   });
 
   it("scales to the item's own maximum and stays inside it", () => {
-    expect(scaleScore(4, 10)).toBe(8);
-    expect(scaleScore(3, 8)).toBe(5); // 4.8 rounds up
-    expect(scaleScore(5, 8)).toBe(8);
-    expect(scaleScore(99, 5)).toBe(5);
-    expect(scaleScore(-2, 5)).toBe(0);
+    expect(scaleScore(12, 10)).toBe(8);
+    expect(scaleScore(9, 8)).toBe(5); // 4.8 rounds up
+    expect(scaleScore(15, 8)).toBe(8);
+    expect(scaleScore(99, 15)).toBe(15);
+    expect(scaleScore(-2, 15)).toBe(0);
   });
 });

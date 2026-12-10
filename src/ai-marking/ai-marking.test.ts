@@ -62,12 +62,12 @@ const doc = TestDocument.parse({
 
 let db: Db;
 let paperId: number;
-let w1: number; // out of 5, has notes and a model answer
+let w1: number; // out of the default 15, has notes and a model answer
 let w2: number; // out of 8
-let w3: number; // out of 5, has a picture and no notes
+let w3: number; // out of the default 15, has a picture and no notes
 let alice: number;
 
-const goodReply = { coveredPoints: ["when", "where"], errors: [{ text: "I birthday", fix: "My birthday" }, { text: "Come with me!", fix: "Come with me!" }], score: 4, feedback: "写得不错，注意时态。" };
+const goodReply = { coveredPoints: ["when", "where"], errors: [{ text: "I birthday", fix: "My birthday" }, { text: "Come with me!", fix: "Come with me!" }], content: 4, organisation: 3, language: 4, feedback: "写得不错，注意时态。" };
 
 /** A model that answers with what `reply` returns (or throws), recording what it was sent. */
 function fakeClient(reply: () => unknown = () => goodReply) {
@@ -217,10 +217,14 @@ describe("processOne", () => {
     expect(await processOne(db, client, () => at(20))).toBe(true);
     expect(await draftOf(id, w2)).toMatchObject({
       status: "done",
-      score: 6, // band 4 of 5 → 4/5 × 8
+      score: 6, // 4 + 3 + 4 = 11 of 15 → 11/15 × 8 = 5.9
       maxScore: 8,
       feedback: "写得不错，注意时态。",
-      details: { coveredPoints: ["when", "where"], errors: [{ text: "I birthday", fix: "My birthday" }] },
+      details: {
+        coveredPoints: ["when", "where"],
+        errors: [{ text: "I birthday", fix: "My birthday" }],
+        criteria: { content: 4, organisation: 3, language: 4 },
+      },
       model: "fake-model",
       promptVersion: PROMPT_VERSION,
       error: null,
@@ -236,7 +240,7 @@ describe("processOne", () => {
     await processOne(db, client, () => at(20));
     expect(calls[0].text).toContain("Say when, where and what.");
     expect(calls[0].text).toContain("Hi Sam! My party is on Sunday.");
-    expect(await draftOf(id, w1)).toMatchObject({ score: 4, maxScore: 5 });
+    expect(await draftOf(id, w1)).toMatchObject({ score: 11, maxScore: 15 }); // content 4 + organisation 3 + language 4
   });
 
   it("gives a comment but no score when the task has pictures the model cannot see and no notes say what they show", async () => {
@@ -244,7 +248,14 @@ describe("processOne", () => {
     await enqueueDrafts(db, id, [w3], at(11));
     const { client } = fakeClient();
     await processOne(db, client, () => at(20));
-    expect(await draftOf(id, w3)).toMatchObject({ status: "done", score: null, maxScore: 5, feedback: "写得不错，注意时态。" });
+    expect(await draftOf(id, w3)).toMatchObject({
+      status: "done",
+      score: null,
+      maxScore: 15,
+      feedback: "写得不错，注意时态。",
+      // Organisation and language can be judged from the text; content cannot.
+      details: { criteria: { content: null, organisation: 3, language: 4 } },
+    });
   });
 
   it("retries a bad reply, then gives up, without keeping the student's text in the reason", async () => {
@@ -266,7 +277,7 @@ describe("processOne", () => {
   it("treats a reply that is not a valid draft as a failed try", async () => {
     const id = await submitted({ w1: "Hi" });
     await enqueueDrafts(db, id, [w1], at(11));
-    const { client } = fakeClient(() => ({ ...goodReply, score: 9 }));
+    const { client } = fakeClient(() => ({ ...goodReply, content: 9 }));
     await processOne(db, client, () => at(20));
     expect(await draftOf(id, w1)).toMatchObject({ status: "pending", tries: 1, score: null });
   });
@@ -303,7 +314,7 @@ describe("processOne", () => {
     await processOne(db, fakeClient().client, () => at(20));
     expect(await countAttemptsWithDraftReadyByPaper(db)).toEqual(new Map([[paperId, 1]]));
     await gradeWriting(db, id, w1, { score: 5, feedback: "Great" }, at(30));
-    expect(await draftOf(id, w1)).toMatchObject({ status: "done", score: 4 });
+    expect(await draftOf(id, w1)).toMatchObject({ status: "done", score: 11 });
     expect(await countAttemptsWithDraftReadyByPaper(db)).toEqual(new Map());
   });
 });
@@ -316,7 +327,7 @@ describe("loadDraftInput", () => {
 
     const id = await submitted({ w1: "Hi" });
     expect(await loadDraftInput(db, { attemptId: id, itemId: w2 })).toEqual({ kind: "skip" }); // blank
-    expect(await loadDraftInput(db, { attemptId: id, itemId: w1 })).toMatchObject({ kind: "ready", max: 5, scored: true });
+    expect(await loadDraftInput(db, { attemptId: id, itemId: w1 })).toMatchObject({ kind: "ready", max: 15, scored: true });
     await gradeWriting(db, id, w1, { score: 2, feedback: null }, at(15));
     expect(await loadDraftInput(db, { attemptId: id, itemId: w1 })).toEqual({ kind: "skip" });
   });

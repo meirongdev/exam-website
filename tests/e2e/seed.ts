@@ -195,7 +195,7 @@ await createStudent(db, { username: "e2e-idle", displayName: "小闲", password:
 const reportPaperId = studentTest.papers[0].id;
 const started = new Date();
 const reportAttempt = await startAttempt(db, reporter, { paperId: reportPaperId, mode: "exam" }, started);
-const writingItem = studentItems[5]; // the writing task, out of the default 5
+const writingItem = studentItems[5]; // the writing task, out of the default 15
 for (const [index, value] of [[0, "B"], [1, "A"], [3, "A"], [4, "eat"]] as const) {
   await saveResponse(db, reporter, reportAttempt, studentItems[index].id, { value }, started);
 }
@@ -221,10 +221,10 @@ const seededDraft = {
   attemptId: draftAttempt,
   itemId: writingItem.id,
   status: "done" as const,
-  score: 4,
-  maxScore: 5,
+  score: 11,
+  maxScore: 15,
   feedback: "整体写得不错，邀请很清楚。注意第一句的动词要用 go。",
-  details: { coveredPoints: ["where", "when"], errors: [{ text: "I goes", fix: "I go" }] },
+  details: { coveredPoints: ["where", "when"], errors: [{ text: "I goes", fix: "I go" }], criteria: { content: 4, organisation: 3, language: 4 } },
   model: "seed-model",
   promptVersion: "seed",
   finishedAt: new Date(),

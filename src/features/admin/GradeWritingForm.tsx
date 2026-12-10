@@ -17,7 +17,15 @@ const ai = {
   applyNote: "只填进下面的表单，不会保存。",
   graded: "已经批改，这份草稿只供对照。",
   suggested: (score: number, max: number) => `建议分 ${score}/${max}`,
-  noScore: "这道题有图、又没有填评分要点，模型看不到图，所以只给评语、不给建议分。",
+  noScore: "这道题有图、又没有填评分要点，模型看不到图，所以内容分和总分要你来定，下面只给逻辑和拼写语法的分。",
+  criteria: [
+    ["content", "内容"],
+    ["organisation", "逻辑"],
+    ["language", "拼写语法"],
+  ] as const,
+  contentByTeacher: "要你看图判断",
+  outdated: (old: number, now: number) => `这份草稿是按满分 ${old} 打的，现在这道题满分 ${now}，所以「套用到表单」只填评语、不填分数。可以重新生成。`,
+  regenerate: "重新生成",
   covered: "覆盖的内容要点",
   errors: "主要的语言错误",
 };
@@ -53,6 +61,8 @@ export function GradeWritingForm({
   const [asking, startAsking] = useTransition();
   const [askResult, setAskResult] = useState<ActionResult | null>(null);
   const marked = score != null;
+  // A draft made when the item was out of a different maximum (before Part 6/7 became out of 15).
+  const outdated = draft?.status === "done" && draft.maxScore != null && draft.maxScore !== max;
 
   const ask = () =>
     startAsking(async () => {
@@ -92,6 +102,16 @@ export function GradeWritingForm({
               <p>
                 <strong>{draft.score != null && draft.maxScore != null ? ai.suggested(draft.score, draft.maxScore) : ai.noScore}</strong>
               </p>
+              {draft.criteria && (
+                <p className="text-slate-700">
+                  {ai.criteria
+                    .map(([key, label]) => {
+                      const mark = draft.criteria![key];
+                      return mark == null ? `${label} ${ai.contentByTeacher}` : `${label} ${mark}/${draft.criteria!.outOf}`;
+                    })
+                    .join(" · ")}
+                </p>
+              )}
               <p className="whitespace-pre-wrap">{draft.feedback}</p>
               {draft.coveredPoints.length > 0 && (
                 <p className="text-slate-700">
@@ -116,19 +136,27 @@ export function GradeWritingForm({
               {marked ? (
                 <p className="text-slate-600">{ai.graded}</p>
               ) : (
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (draft.score != null) setScoreText(String(draft.score));
-                      if (draft.feedback) setComment(draft.feedback);
-                    }}
-                    className="rounded-md bg-violet-700 px-3 py-1 text-white"
-                  >
-                    {ai.apply}
-                  </button>
-                  <span className="text-xs text-slate-600">{ai.applyNote}</span>
-                </div>
+                <>
+                  {outdated && <p className="text-amber-800">{ai.outdated(draft.maxScore!, max)}</p>}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (draft.score != null && !outdated) setScoreText(String(draft.score));
+                        if (draft.feedback) setComment(draft.feedback);
+                      }}
+                      className="rounded-md bg-violet-700 px-3 py-1 text-white"
+                    >
+                      {ai.apply}
+                    </button>
+                    {outdated && aiEnabled && (
+                      <button type="button" disabled={asking} onClick={ask} className="rounded-md border border-violet-300 bg-white px-3 py-1 text-violet-900 disabled:opacity-50">
+                        {ai.regenerate}
+                      </button>
+                    )}
+                    <span className="text-xs text-slate-600">{ai.applyNote}</span>
+                  </div>
+                </>
               )}
             </>
           )}

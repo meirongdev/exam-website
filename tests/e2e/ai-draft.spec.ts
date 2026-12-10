@@ -24,7 +24,8 @@ test("the AI draft is the admin's to review: students see nothing of it until th
   // The draft is there, labelled as the admin's alone, with what the model found.
   const panel = page.getByRole("region", { name: "AI 草稿" });
   await expect(panel).toContainText("只有你看得到");
-  await expect(panel).toContainText("建议分 4/5");
+  await expect(panel).toContainText("建议分 11/15");
+  await expect(panel).toContainText("内容 4/5 · 逻辑 3/5 · 拼写语法 4/5");
   await expect(panel).toContainText(DRAFT);
   await expect(panel).toContainText("I goes → I go");
 
@@ -44,7 +45,7 @@ test("the AI draft is the admin's to review: students see nothing of it until th
 
   // Applying only fills the form; nothing is saved.
   await panel.getByRole("button", { name: "套用到表单" }).click();
-  await expect(page.locator('input[name="score"]:visible')).toHaveValue("4");
+  await expect(page.locator('input[name="score"]:visible')).toHaveValue("11");
   await expect(page.locator('textarea[name="feedback"]:visible')).toHaveValue(DRAFT);
   await student.reload();
   await expect(student.locator("body")).not.toContainText("整体写得不错");
@@ -52,7 +53,7 @@ test("the AI draft is the admin's to review: students see nothing of it until th
   // The teacher edits the comment and saves: that, not the draft, is what the student gets.
   await page.locator('textarea[name="feedback"]:visible').fill(`${DRAFT} 继续加油！`);
   await page.getByRole("button", { name: /(保存|更新)批改/ }).click();
-  await expect(page.getByRole("status").filter({ hasText: "已保存 4/5" })).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: "已保存 11/15" })).toBeVisible();
   await student.reload();
   await expect(student.getByText("老师评语：")).toBeVisible();
   await expect(student.getByText("继续加油！")).toBeVisible();

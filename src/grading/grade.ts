@@ -12,8 +12,11 @@ export type ItemResult =
   /** Writing: not auto-graded. The admin marks it later (see `summarize` for when it enters the total). */
   | { status: "manual"; score: 0; max: 0 };
 
-/** Writing items are imported with 0 points; marks are then out of this many (KET Part 6 and 7: 5 each). */
-export const DEFAULT_WRITING_POINTS = 5;
+/**
+ * Writing items are imported with 0 points; marks are then out of this many. A2 Key Part 6 (email)
+ * and Part 7 (picture story) are each out of 15: content, organisation and language, 0–5 each.
+ */
+export const DEFAULT_WRITING_POINTS = 15;
 
 /** The most a writing item can be marked out of: its own points, or the default when it has none. */
 export function writingMax(item: Pick<Item, "points">): number {

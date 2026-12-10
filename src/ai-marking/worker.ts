@@ -3,7 +3,7 @@ import { itemsInScope, loadPaper } from "@/attempts/service";
 import type { Db } from "@/db";
 import { attempts, responses } from "@/db/schema";
 import { isBlank, writingMax } from "@/grading/grade";
-import { DraftOutput, MARK_SYSTEM, PROMPT_VERSION, draftRequest, scaleScore, type DraftRequestInput } from "@/grading/prompts/mark-writing";
+import { DraftOutput, MARK_SYSTEM, PROMPT_VERSION, draftRequest, draftTotal, scaleScore, type DraftRequestInput } from "@/grading/prompts/mark-writing";
 import { logger, serializeError } from "@/lib/logger";
 import { metrics } from "@/lib/metrics";
 import type { LlmClient } from "@/llm/client";
@@ -74,11 +74,16 @@ export async function processOne(db: Db, client: LlmClient, clock: () => Date = 
       db,
       row,
       {
-        score: loaded.scored ? scaleScore(out.score, loaded.max) : null,
+        score: loaded.scored ? scaleScore(draftTotal(out), loaded.max) : null,
         maxScore: loaded.max,
         feedback: out.feedback,
-        // A "fix" that changes nothing is noise the model sometimes adds.
-        details: { coveredPoints: out.coveredPoints, errors: out.errors.filter((e) => e.text.trim() !== e.fix.trim()) },
+        details: {
+          coveredPoints: out.coveredPoints,
+          // A "fix" that changes nothing is noise the model sometimes adds.
+          errors: out.errors.filter((e) => e.text.trim() !== e.fix.trim()),
+          // Without the pictures or notes the model cannot judge content, so that mark is not kept.
+          criteria: { content: loaded.scored ? out.content : null, organisation: out.organisation, language: out.language },
+        },
         model: client.model,
         promptVersion: PROMPT_VERSION,
       },

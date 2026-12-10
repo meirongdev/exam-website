@@ -51,7 +51,7 @@ let db: Db;
 let paperId: number;
 let q1: number;
 let q2: number;
-let w1: number; // points 0: marked out of the default 5
+let w1: number; // points 0: marked out of the default 15
 let w2: number; // points 8
 let alice: number;
 let bob: number;
@@ -89,7 +89,7 @@ describe("before any marking", () => {
     const r = await getAttemptResult(db, alice, id);
     expect(r).toMatchObject({ score: 1, max: 2, percent: 50, writing: { total: 2, pending: 2, score: 0, max: 0 } });
     expect(r.items.filter((i) => i.type === "writing")).toMatchObject([
-      { graded: false, feedback: null, markMax: 5 },
+      { graded: false, feedback: null, markMax: 15 },
       { graded: false, feedback: null, markMax: 8 },
     ]);
     expect(await stored(id)).toEqual({ score: 1, maxScore: 2 });
@@ -99,16 +99,16 @@ describe("before any marking", () => {
   it("a blank writing answer is scored 0 on submit and never waits for marking", async () => {
     const id = await submitted(alice, { w2: "One day a cat..." }); // w1 left blank
     const r = await getAttemptResult(db, alice, id);
-    expect(r.writing).toEqual({ total: 2, pending: 1, score: 0, max: 5 });
-    expect(r.items.find((i) => i.itemId === w1)).toMatchObject({ graded: true, score: 0, max: 5, value: null });
+    expect(r.writing).toEqual({ total: 2, pending: 1, score: 0, max: 15 });
+    expect(r.items.find((i) => i.itemId === w1)).toMatchObject({ graded: true, score: 0, max: 15, value: null });
     expect(await countPendingWriting(db, [id])).toEqual(new Map([[id, 1]]));
     await expect(gradeWriting(db, id, w1, { score: 3, feedback: null }, at(20))).rejects.toThrow("学生没有写这道题");
   });
 
   it("with nothing written at all the total includes the writing at 0", async () => {
     const id = await submitted(alice, {});
-    expect(await getAttemptResult(db, alice, id)).toMatchObject({ score: 1, max: 15, writing: { pending: 0, score: 0, max: 13 } });
-    expect(await stored(id)).toEqual({ score: 1, maxScore: 15 });
+    expect(await getAttemptResult(db, alice, id)).toMatchObject({ score: 1, max: 25, writing: { pending: 0, score: 0, max: 23 } });
+    expect(await stored(id)).toEqual({ score: 1, maxScore: 25 });
     expect(await countPendingWriting(db, [id])).toEqual(new Map());
   });
 
@@ -125,19 +125,19 @@ describe("gradeWriting", () => {
   it("keeps writing out of the total until every writing item is marked, then includes it", async () => {
     const id = await submitted(alice);
     const first = await gradeWriting(db, id, w1, { score: 4, feedback: "Good, but check your spelling." }, at(20));
-    expect(first).toEqual({ score: 4, max: 5, pending: 1, total: { score: 1, max: 2 } });
-    expect(await getAttemptResult(db, alice, id)).toMatchObject({ score: 1, max: 2, writing: { pending: 1, score: 4, max: 5 } });
+    expect(first).toEqual({ score: 4, max: 15, pending: 1, total: { score: 1, max: 2 } });
+    expect(await getAttemptResult(db, alice, id)).toMatchObject({ score: 1, max: 2, writing: { pending: 1, score: 4, max: 15 } });
     expect(await stored(id)).toEqual({ score: 1, maxScore: 2 });
 
     const second = await gradeWriting(db, id, w2, { score: 6, feedback: null }, at(21));
-    expect(second).toEqual({ score: 6, max: 8, pending: 0, total: { score: 11, max: 15 } });
+    expect(second).toEqual({ score: 6, max: 8, pending: 0, total: { score: 11, max: 25 } });
     const r = await getAttemptResult(db, alice, id);
-    expect(r).toMatchObject({ score: 11, max: 15, percent: 73.3, writing: { total: 2, pending: 0, score: 10, max: 13 } });
+    expect(r).toMatchObject({ score: 11, max: 25, percent: 44, writing: { total: 2, pending: 0, score: 10, max: 23 } });
     // The stored total (read by the lists) is the result page's total.
     expect(await stored(id)).toEqual({ score: r.score, maxScore: r.max });
     expect(r.parts).toEqual([
       { number: 1, score: 1, max: 2 },
-      { number: 2, score: 10, max: 13 },
+      { number: 2, score: 10, max: 23 },
     ]);
     expect(await countPendingWriting(db, [id])).toEqual(new Map());
   });
@@ -155,7 +155,7 @@ describe("gradeWriting", () => {
     const id = await submitted(alice);
     await gradeWriting(db, id, w1, { score: 3, feedback: "  Nice email.\nAdd a greeting.  " }, at(20));
     const r = await getAttemptResult(db, alice, id);
-    expect(r.items.find((i) => i.itemId === w1)).toMatchObject({ graded: true, score: 3, max: 5, feedback: "Nice email.\nAdd a greeting." });
+    expect(r.items.find((i) => i.itemId === w1)).toMatchObject({ graded: true, score: 3, max: 15, feedback: "Nice email.\nAdd a greeting." });
     await expect(getAttemptResult(db, bob, id)).rejects.toBeInstanceOf(AttemptError);
   });
 
@@ -164,23 +164,23 @@ describe("gradeWriting", () => {
     await gradeWriting(db, id, w1, { score: 2, feedback: "First." }, at(20));
     await db.update(itemsTable).set({ points: 9 }).where(eq(itemsTable.id, w1)); // the item is edited later
     const again = await gradeWriting(db, id, w1, { score: 5, feedback: null }, at(30));
-    expect(again).toMatchObject({ score: 5, max: 5 });
-    await expect(gradeWriting(db, id, w1, { score: 6, feedback: null }, at(31))).rejects.toThrow("0 到 5");
+    expect(again).toMatchObject({ score: 5, max: 15 });
+    await expect(gradeWriting(db, id, w1, { score: 16, feedback: null }, at(31))).rejects.toThrow("0 到 15");
     const row = (await db.select().from(responses).where(eq(responses.itemId, w1)))[0];
-    expect(row).toMatchObject({ score: 5, maxScore: 5, feedback: null, status: "manual" });
+    expect(row).toMatchObject({ score: 5, maxScore: 15, feedback: null, status: "manual" });
     expect(row.gradedAt).toEqual(at(30));
   });
 
   it("refuses anything that is not a valid mark", async () => {
     const id = await submitted(alice);
     const mark = (score: number, feedback: string | null = null) => gradeWriting(db, id, w1, { score, feedback }, at(20));
-    await expect(mark(-1)).rejects.toThrow("0 到 5");
-    await expect(mark(6)).rejects.toThrow("0 到 5");
-    await expect(mark(2.5)).rejects.toThrow("0 到 5");
-    await expect(mark(Number.NaN)).rejects.toThrow("0 到 5");
+    await expect(mark(-1)).rejects.toThrow("0 到 15");
+    await expect(mark(16)).rejects.toThrow("0 到 15");
+    await expect(mark(2.5)).rejects.toThrow("0 到 15");
+    await expect(mark(Number.NaN)).rejects.toThrow("0 到 15");
     await expect(mark(3, "x".repeat(MAX_FEEDBACK_LENGTH + 1))).rejects.toThrow("评语最多");
     await mark(3, "x".repeat(MAX_FEEDBACK_LENGTH)); // the limit itself is fine
-    // The second writing item is out of 8, not 5.
+    // The second writing item is out of 8, not 15.
     await expect(gradeWriting(db, id, w2, { score: 9, feedback: null }, at(20))).rejects.toThrow("0 到 8");
     expect((await gradeWriting(db, id, w2, { score: 8, feedback: null }, at(20))).max).toBe(8);
   });
@@ -227,7 +227,7 @@ describe("what the lists and the retry see", () => {
     expect((await getPaperOverview(db, alice, paperId)).history[0]).toMatchObject({ id, score: 1, maxScore: 2, writingPending: 2 });
     await gradeWriting(db, id, w1, { score: 4, feedback: null }, at(20));
     await gradeWriting(db, id, w2, { score: 8, feedback: null }, at(21));
-    expect((await getPaperOverview(db, alice, paperId)).history[0]).toMatchObject({ id, score: 13, maxScore: 15, writingPending: 0 });
+    expect((await getPaperOverview(db, alice, paperId)).history[0]).toMatchObject({ id, score: 13, maxScore: 25, writingPending: 0 });
   });
 
   it("an unsubmitted attempt is never counted as waiting", async () => {
@@ -249,7 +249,7 @@ describe("what the lists and the retry see", () => {
     expect((await countAttemptsToMarkByPaper(db)).get(paperId)).toBe(1);
     const detail = await getAttemptDetail(db, a, at(50));
     expect(detail.attempt.writingPending).toBe(0);
-    expect(detail.result).toMatchObject({ score: 7, max: 15 });
+    expect(detail.result).toMatchObject({ score: 7, max: 25 });
     expect((await getAttemptDetail(db, b, at(50))).attempt.writingPending).toBe(2);
   });
 });

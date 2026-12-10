@@ -346,8 +346,8 @@ describe("listing and assets", () => {
     await saveResponse(db, alice, id, itemIds[0], { value: "B" }, at(1));
     await submitAttempt(db, alice, id, at(2));
     list = await listPublishedPapers(db, alice);
-    // The writing task was left blank: it scores 0 out of its default 5, so it is part of the maximum.
-    expect(list[0]).toMatchObject({ inProgressAttemptId: null, attempts: 1, best: { score: 1, max: 10 } });
+    // The writing task was left blank: it scores 0 out of its default 15, so it is part of the maximum.
+    expect(list[0]).toMatchObject({ inProgressAttemptId: null, attempts: 1, best: { score: 1, max: 20 } });
     expect((await listPublishedPapers(db, bob))[0].attempts).toBe(0);
 
     await setPaperStatus(db, paperId, "draft");

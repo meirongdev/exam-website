@@ -178,8 +178,15 @@ export const writingAiDrafts = pgTable(
     /** What the score is out of when the draft was made. */
     maxScore: integer("max_score"),
     feedback: text("feedback"),
-    /** The model's working: content points it found covered, and the language errors it picked out. */
-    details: jsonb("details").$type<{ coveredPoints: string[]; errors: { text: string; fix: string }[] }>(),
+    /**
+     * The model's working: content points it found covered, the language errors it picked out, and
+     * (since mark-writing-v2) its 0–5 mark on each A2 Key scale; content is null when it was not scored.
+     */
+    details: jsonb("details").$type<{
+      coveredPoints: string[];
+      errors: { text: string; fix: string }[];
+      criteria?: { content: number | null; organisation: number; language: number };
+    }>(),
     model: text("model"),
     promptVersion: text("prompt_version"),
     /** Why the last try failed. Never holds the student's text. */
