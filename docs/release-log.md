@@ -32,44 +32,65 @@
 
 ## 待发布
 
-状态：已提交，部署中。下一版是第 7 版。
+状态：空。下一版是第 8 版。
 
 ### 变更
-
-- **写作满分 5 → 15，AI 预批分三项打分**（老师指出总分不对；方案与改动见 [`writing-grading-plan.md`](writing-grading-plan.md) §11）：`DEFAULT_WRITING_POINTS` 改为 15（A2 Key 第 6、7 部分各 15 分 = 内容、逻辑、拼写语法各 0–5）；提示词升到 `mark-writing-v2`，模型分别给三项分，程序相加再按题目满分换算；批改页的 AI 草稿显示三项分；按旧满分生成的草稿会写明满分不一致，「套用到表单」不填分数，并可「重新生成」。使用说明同步更新。
-
 ### 数据库迁移
-
-无。`writing_ai_drafts.details` 只是 jsonb 的 TypeScript 类型多了可选的 `criteria`，`drizzle-kit` 不会生成迁移。
-
 ### 部署步骤（按顺序）
-
-1. **[数据，未决定]** 线上已有的写作响应的满分在第一次批改（或交卷时自动记 0）时就写死在 `responses.max_score` 里，新代码不会改它们：已经按 /5 批改的、留空自动记 0 的，换镜像后仍是 /5，同一个学生的新旧作答满分不一致。部署前先只读查一下有多少行，再决定怎么处理（留着 / 留空的改成 /15 并重算 `attempts.score` / 老师批过的退回待批改重批），定了把实际做法写在这里。
-2. 换镜像 pin（homelab 仓库），ArgoCD 同步。没有新环境变量，不改清单的其他部分。
-
 ### 验证
-
-- 一份新交的卷：批改表单写「得分（0–15）」；AI 草稿出现三项分和 `mark-writing-v2`。
-- 一份旧的 v1 草稿：显示满分不一致的提示，「重新生成」后变成 /15。
-
 ### 回滚
-
-换回第 6 版的 pin。新版本在回滚前已批改或自动记 0 的响应的 `max_score` 是 15，旧代码照样按存下的满分显示（满分只在第一次批改时取默认值）；v2 草稿多出的 `details.criteria` 旧代码不读。
-
 ### 已知遗留
-
-- v2 提示词没有对真实模型跑过，三项分没有和老师的批改对照。
-- 老师的批改表单仍只填一个总分，学生看不到三项分。
 
 ---
 
 ## 已发布
 
+### 第 7 版 · `sha-25c27bd` · 2026-12-10
+
+- 镜像：`ghcr.io/meirongdev/exam-website:sha-25c27bd8a2f6b633045a2b04b2000fa9dadcba90@sha256:ee95c89c7408379d56497e2f5461fbf10e73316b40f99e7da5e8082a91c5cf95`
+- homelab 提交：`d5795e5a`（2026-12-10 11:24:35 +0800，换镜像 pin；清单只改了这一行）　应用提交：`c5880e5..25c27bd`
+- **现在线上跑的就是这一版。**
+
+#### 变更
+
+- **写作满分 5 → 15，AI 预批分三项打分**（老师指出总分不对；方案与改动见 [`writing-grading-plan.md`](writing-grading-plan.md) §11）：`DEFAULT_WRITING_POINTS` 改为 15（A2 Key 第 6、7 部分各 15 分 = 内容、逻辑、拼写语法各 0–5）；提示词升到 `mark-writing-v2`，模型分别给三项分，程序相加再按题目满分换算；批改页的 AI 草稿显示三项分；按旧满分生成的草稿会写明满分不一致，「套用到表单」不填分数，并可「重新生成」。使用说明同步更新。
+
+#### 数据库迁移
+
+无。`writing_ai_drafts.details` 只是 jsonb 的 TypeScript 类型多了可选的 `criteria`，`drizzle-kit` 不会生成迁移。
+
+#### 部署步骤（实际做的）
+
+1. 推送 `main`（`c5880e5..25c27bd`），`pre-push`（`pnpm check`：gitleaks、lint、类型、693 个单元测试、`drizzle-kit check`）通过；GitHub Actions `ci`（`48463186829`）、`image`（`48463186680`，两种架构原生构建 + `SMOKE OK`）通过；从 GHCR 匿名取 index，`linux/amd64` + `linux/arm64`，digest 与 pin 一致。
+2. **[集群]** homelab `d5795e5a`：只换 `exam-website.yaml` 的镜像 pin，`just check` 通过后 push；ArgoCD 同步，滚动更新完成。
+3. **[数据]** 换镜像之后做（新代码对旧行只是显示旧满分，不出错）。先想用 `postgres` 超级用户 `exec psql` 只读统计，被拒；改为用户 `just vault login` 后，经 `port-forward svc/apps-pg 15432:5432` 用 Vault 动态凭据 `database/creds/exam`（临时角色 `v-exam-ELq8393p-1796873476`）跑一次性脚本 `scripts/tmp-writing-15.ts`（不入库；默认干跑，`--apply` 才写；事先在 e2e 数据库的副本上试过两轮，第二次运行无事可做）。
+   - 干跑：已交卷的写作 100 条：留空自动记 0 的 /5 52 条；**老师已批改的 /5 44 条**（22 份作答、6 个学生，2026-12-10 10:27–11:13 SGT 批的，**分数和评语与 v1 草稿 44 条全部一致**，即都是「套用到表单」直接保存的）；第 3 版之前交卷、留空却从没记分的 3 条（作答 2、3，一直显示"写作待批改"、又不能批改）；待批改 1 条（作答 2，没有草稿）。
+   - `--apply`：52 条留空 /5 → 0/15；3 条从没记分的留空按现在交卷的做法记 0/15（`graded_at` 为执行时间）；28 份作答用 `buildAttemptResult` 重算 `attempts.score / max_score`（留空写作的阅读写作卷从 /40 变 /60，作答 2 仍有 1 条待批改所以不含写作）；给作答 2 的待批改那条排队生成 v2 草稿。回读：改过的行没有剩下旧满分的。
+   - **老师已批改的 44 条没动**，仍是 /5，怎么处理等用户决定（见已知遗留）。
+   - 做完按 `lease_id` 吊销了自己的租约（`vault lease lookup` 回 `invalid lease`），没用 `-prefix`；之后 `/api/health`（会查库）仍 200，Pod 没重启。
+
+#### 验证
+
+- 发布前（已验证）：本地 `pnpm check`、`pnpm test:e2e` 22 个全部通过；CI 同上。
+- 部署后（2026-12-10，已验证）：ArgoCD `personal-services`、`gateway` 均 `Synced + Healthy`（修订 `d5795e5a`）；只剩新 Pod `exam-website-65c84dc646-zn6qt`（1/1 Running、重启 0、镜像 digest `ee95c89c…` 与 pin 一致）；日志有 `ai_worker_started`（`studio/main`）；公网 `/api/health` 200、`/api/health/live` 200、`/api/metrics` 401、未登录取素材 401。
+- 数据步骤之后（已验证）：worker 在 23 秒内领到排队的那条，一次成功、1.9 秒，`prompt_version = mark-writing-v2`，三项 2/2/2 → 6/15，JSON 解析没出错（只看了分数，没看作文和评语）。
+- **未验证**：没登录管理员后台看批改页（「得分（0–15）」、草稿三项分）；v2 只出过这一份，三项分准不准还没和老师的判断对照。
+
+#### 回滚
+
+换回第 6 版的 pin。新版本在回滚前已批改或自动记 0 的响应的 `max_score` 是 15，旧代码照样按存下的满分显示（满分只在第一次批改时取默认值）；v2 草稿多出的 `details.criteria` 旧代码不读。
+
+#### 已知遗留
+
+- **老师已批改的 44 条写作仍是 /5**（都是 v1 草稿原样保存的）。可选：退回待批改并按 v2 重新出草稿、按比例 ×3、或保持原样。处理前，这些作答的总分里写作是 /5、留空的写作是 /15。
+- 老师的批改表单仍只填一个总分，学生看不到三项分。
+
+---
+
 ### 第 6 版 · `sha-d58c44e` · 2026-12-09
 
 - 镜像：`ghcr.io/meirongdev/exam-website:sha-d58c44eccd1e802471fd02fb77b783d17ab4bee7@sha256:782f3bb8c4b24377768ef3a44e5b339ef23dec6ebf99788edca177d03f9a4984`
 - homelab 提交：`670bcd5b`（2026-12-09 16:23:14 +0800，换镜像 pin；清单只改了这一行）　应用提交：`74fc149..d58c44e`（`0731eb6` 后端性能与领域模块化、`f46179b` 前端拆分/错误边界/架构守卫、`4eadc3b` 架构文档与 ADR、`d58c44e` 零依赖可观测性）
-- **现在线上跑的就是这一版。**
 
 #### 变更
 
