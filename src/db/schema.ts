@@ -8,6 +8,7 @@ import type {
   PaperKind,
   Stimulus,
 } from "@/schema/content";
+import type { StudyBlock, StudyCollection, VocabEntry } from "@/schema/study";
 
 export const tests = pgTable("tests", {
   id: serial("id").primaryKey(),
@@ -15,6 +16,12 @@ export const tests = pgTable("tests", {
   title: text("title").notNull(),
   sourceFile: text("source_file").notNull(),
   pageCount: integer("page_count").notNull(),
+  /** Optional study collection id (e.g. "ket-listening-book") for dedicated practice shelves. */
+  studyCollection: text("study_collection").$type<StudyCollection | null>(),
+  /** Display order within `studyCollection` (1..N). */
+  studyOrder: integer("study_order"),
+  /** Short chapter/unit label within `studyCollection`, e.g. "Part 1 · Test 1". */
+  studyLabel: text("study_label"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
@@ -200,4 +207,40 @@ export const writingAiDrafts = pgTable(
     foreignKey({ name: "writing_ai_drafts_response_fk", columns: [t.attemptId, t.itemId], foreignColumns: [responses.attemptId, responses.itemId] }).onDelete("cascade"),
     index("writing_ai_drafts_queue").on(t.status, t.queuedAt),
   ],
+);
+
+// ---------------------------------------------------------------------------
+// Listening intensive dictation & study materials (Section 2 & 3)
+// ---------------------------------------------------------------------------
+
+/**
+ * Transcript with marked dictation blanks and important vocabulary table for one listening Part.
+ * Kept separate from `parts` so exam hot paths and StudentPaper caches never read answer-bearing
+ * transcripts.
+ */
+export const partStudyMaterials = pgTable("part_study_materials", {
+  partId: integer("part_id").primaryKey().references(() => parts.id, { onDelete: "cascade" }),
+  scriptBlocks: jsonb("script_blocks").$type<StudyBlock[]>().notNull(),
+  vocabulary: jsonb("vocabulary").$type<VocabEntry[]>().notNull().default([]),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+/**
+ * Student intensive dictation practice records, per Part. Isolated from `attempts`/`responses` so
+ * 25-point KET Listening exam scores and teacher gradebooks stay clean.
+ */
+export const dictationAttempts = pgTable(
+  "dictation_attempts",
+  {
+    id: serial("id").primaryKey(),
+    studentId: integer("student_id").notNull().references(() => students.id, { onDelete: "cascade" }),
+    partId: integer("part_id").notNull().references(() => parts.id, { onDelete: "cascade" }),
+    values: jsonb("values").$type<Record<string, string>>().notNull().default({}),
+    score: integer("score"),
+    maxScore: integer("max_score"),
+    startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(),
+    submittedAt: timestamp("submitted_at", { withTimezone: true }),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("dictation_attempts_student_part").on(t.studentId, t.partId, t.startedAt)],
 );

@@ -2,6 +2,7 @@ import { TtlCache, type CacheStats } from "@/cache/ttl-cache";
 import type { Db } from "@/db";
 import type { StudentPaper } from "@/attempts/view";
 import type { PaperKind } from "@/schema/content";
+import type { StudyCollection } from "@/schema/study";
 
 /**
  * Caches for content that is identical for every student. They hang off the Db
@@ -29,6 +30,10 @@ export type PublishedPaperSummary = {
   testId: number;
   testTitle: string;
   itemCount: number;
+  studyCollection: StudyCollection | null;
+  studyOrder: number | null;
+  studyLabel: string | null;
+  studyPartCount: number;
 };
 
 export type ContentCaches = {

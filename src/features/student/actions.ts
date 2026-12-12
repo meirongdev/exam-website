@@ -5,8 +5,17 @@ import { redirect, unstable_rethrow } from "next/navigation";
 import { z } from "zod";
 import { kickAiMarking } from "@/ai-marking/runtime";
 import { endStudentSession, startStudentSession } from "@/auth/student";
-import { checkItems, saveResponse, startAttempt, startRetry, submitAttempt } from "@/attempts/service";
-import type { CheckResult } from "@/attempts/types";
+import {
+  checkItems,
+  resetDictation,
+  saveDictationValues,
+  saveResponse,
+  startAttempt,
+  startRetry,
+  submitAttempt,
+  submitDictation,
+} from "@/attempts/service";
+import type { CheckResult, DictationSubmissionResult } from "@/attempts/types";
 import { authenticateStudent } from "@/attempts/students";
 import { getDb } from "@/db";
 import { STUDENT_UNEXPECTED_ERROR, studentAction, type Result } from "@/lib/action";
@@ -106,5 +115,31 @@ export async function retryAction(attemptId: number, which: "wrong" | "all"): Pr
       redirect(`/attempts/${id}`);
     },
     { name: "retry_attempt" },
+  );
+}
+
+const DictationValues = z.record(z.string().regex(/^\d+$/), z.string().max(200));
+
+export async function saveDictationAction(partId: number, values: Record<string, string>): Promise<Result> {
+  return studentAction(
+    async ({ student, db, now }) => {
+      await saveDictationValues(db, student.id, z.number().int().positive().parse(partId), DictationValues.parse(values), now);
+      return undefined;
+    },
+    { name: "save_dictation" },
+  );
+}
+
+export async function submitDictationAction(partId: number, values: Record<string, string>): Promise<Result<DictationSubmissionResult>> {
+  return studentAction(
+    ({ student, db, now }) => submitDictation(db, student.id, z.number().int().positive().parse(partId), DictationValues.parse(values), now),
+    { name: "submit_dictation" },
+  );
+}
+
+export async function resetDictationAction(partId: number, which: "all" | "wrong"): Promise<Result<{ values: Record<string, string> }>> {
+  return studentAction(
+    ({ student, db, now }) => resetDictation(db, student.id, z.number().int().positive().parse(partId), z.enum(["all", "wrong"]).parse(which), now),
+    { name: "reset_dictation" },
   );
 }

@@ -1,6 +1,7 @@
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull } from "drizzle-orm";
 import type { Db } from "@/db";
-import { attempts } from "@/db/schema";
+import { attempts, dictationAttempts, parts, tests } from "@/db/schema";
+import { getStudyPartsSummary, hasOpenExamAttempt } from "./dictation";
 import { AttemptError } from "./errors";
 import { countPendingWriting, type AttemptRow } from "./helpers";
 import { getPaperContent, getPublishedPaperSummaries, publishedTestSlugs } from "./paper-cache";
@@ -11,11 +12,24 @@ import type { PaperListing, PaperOverview } from "./types";
 export async function listPublishedPapers(db: Db, studentId: number): Promise<PaperListing[]> {
   const rows = await getPublishedPaperSummaries(db);
   if (!rows.length) return [];
-  const mine = await db
-    .select()
-    .from(attempts)
-    .where(and(eq(attempts.studentId, studentId), inArray(attempts.paperId, rows.map((r) => r.paperId))))
-    .orderBy(desc(attempts.startedAt));
+  const studyPaperIds = rows.filter((r) => r.studyPartCount > 0).map((r) => r.paperId);
+  const [mine, dictationDone] = await Promise.all([
+    db
+      .select()
+      .from(attempts)
+      .where(and(eq(attempts.studentId, studentId), inArray(attempts.paperId, rows.map((r) => r.paperId))))
+      .orderBy(desc(attempts.startedAt)),
+    studyPaperIds.length
+      ? db
+          .selectDistinct({ paperId: parts.paperId, partId: dictationAttempts.partId })
+          .from(dictationAttempts)
+          .innerJoin(parts, eq(dictationAttempts.partId, parts.id))
+          .where(and(eq(dictationAttempts.studentId, studentId), inArray(parts.paperId, studyPaperIds), isNotNull(dictationAttempts.submittedAt)))
+      : Promise.resolve([]),
+  ]);
+
+  const doneByPaper = new Map<number, number>();
+  for (const d of dictationDone) doneByPaper.set(d.paperId, (doneByPaper.get(d.paperId) ?? 0) + 1);
 
   const byPaper = new Map<number, AttemptRow[]>();
   for (const a of mine) {
@@ -37,10 +51,16 @@ export async function listPublishedPapers(db: Db, studentId: number): Promise<Pa
     const last = own.find((a) => a.submittedAt);
     return {
       paperId: r.paperId,
+      testId: r.testId,
       testTitle: r.testTitle,
       kind: r.kind,
       durationMin: r.durationMin,
       itemCount: r.itemCount,
+      studyCollection: r.studyCollection,
+      studyOrder: r.studyOrder,
+      studyLabel: r.studyLabel,
+      studyPartCount: r.studyPartCount,
+      dictationDoneParts: doneByPaper.get(r.paperId) ?? 0,
       inProgressAttemptId: own.find((a) => !a.submittedAt)?.id ?? null,
       attempts: own.filter((a) => a.submittedAt).length,
       best,
@@ -60,18 +80,27 @@ export async function getPaperOverview(db: Db, studentId: number, paperId: numbe
   ]);
   if (content.status !== "published") throw new AttemptError("试卷未发布", "unpublished");
   const { paper } = content;
-  const pending = await countPendingWriting(db, own.map((a) => a.id));
+  const [pending, studyParts, examInProgress, [testMeta]] = await Promise.all([
+    countPendingWriting(db, own.map((a) => a.id)),
+    paper.kind === "listening" ? getStudyPartsSummary(db, studentId, paperId, paper.parts.map((p) => ({ id: p.id, number: p.number }))) : Promise.resolve([]),
+    paper.kind === "listening" ? hasOpenExamAttempt(db, studentId, paperId) : Promise.resolve(false),
+    db.select({ studyCollection: tests.studyCollection, studyLabel: tests.studyLabel }).from(tests).where(eq(tests.id, content.testId)),
+  ]);
   return {
     paperId,
     testTitle: content.testTitle,
     kind: paper.kind,
     durationMin: paper.durationMin,
+    studyCollection: testMeta?.studyCollection ?? null,
+    studyLabel: testMeta?.studyLabel ?? null,
+    examInProgress,
     parts: paper.parts.map((p) => ({
       number: p.number,
       from: p.items[0]?.number ?? 0,
       to: p.items.at(-1)?.number ?? 0,
       count: p.items.length,
     })),
+    studyParts,
     history: own.map((a) => ({
       id: a.id,
       mode: a.mode,

@@ -32,14 +32,41 @@
 
 ## 待发布
 
-状态：空。下一版是第 8 版。
+状态：待发布（第 8 版）。
 
 ### 变更
+
+- **全站听力播放倍速与快进/快退**：所有听力播放器（学生考试模式、练习模式、精听听写、交卷原文复盘、后台审核试听）新增显式 `0.75x / 0.85x / 1x / 1.15x / 1.25x / 1.5x` 语速调节（浏览器端 `playbackRate` + 保持原音调，兼容 iOS Safari，偏好记住在 `localStorage`）；非考试模式额外提供 `-5秒` / `+5秒` 快捷跳转。
+- **听力精听听写与原文重点词汇（Section 2 & 3）**：
+  - 新增 `src/schema/study.ts` 与纯函数判分模块 `src/grading/dictation.ts`（同一份 `scriptBlocks` 驱动听写挖空、服务端判分与原文高亮）；
+  - 新增学生端 `/papers/[paperId]/dictation` 精听页（按 Part 切换、分段音频跳转、自动保存、服务端判分、`只重填错空`/`全部重听`、以及「原文与重点词」与遮罩自测词汇表），并在交卷成绩页 `/attempts/[attemptId]/result` 展示「听力原文与重点词汇」；
+  - 考试模式防泄题守卫：有未交卷的考试作答时，服务端拒绝访问该卷的精听听写与原文词汇接口，交卷后解锁；
+  - 新增 `pnpm attach-study` 离线运维脚本（默认干跑、带 homelab 目标校验、支持已发布试卷增量挂载精听资料与集合标签）；后台审核页 `/admin/tests/[id]` 折叠展示各 Part 精听资料预览；
+  - 学生首页 `/` 新增分类标签（「全部 / 完整套题 / 听力专项 · 满分一本通」）与科目筛选（「Reading & Writing / Listening」），展示精听完成进度。
+- 管理员使用说明（`src/features/admin/help/content.ts`）同步更新。
+
 ### 数据库迁移
+
+`0008_listening_study`：向后兼容的纯增量迁移——`tests` 新增 `study_collection` / `study_order` / `study_label` 三列（可空），新增 `part_study_materials` 与 `dictation_attempts` 两张表及索引 `dictation_attempts_student_part`。**先于换镜像对线上 `exam` 库执行 `pnpm db:migrate`**。
+
 ### 部署步骤（按顺序）
+
+1. 推送 `main`，确认 GitHub Actions `ci` 与 `image`（多架构 index + `SMOKE OK`）全部通过并取得 `sha-<commit>@sha256:<index digest>`。
+2. **[集群 · 数据]** 用 Vault 动态凭据 `database/creds/exam` 经 `kubectl --context k3s-homelab -n databases port-forward svc/apps-pg 15432:5432` 执行 `pnpm db:migrate`（迁移至 `0008_listening_study`），回读表与列存在后按 `lease_id` 吊销临时租约。
+3. **[集群]** 在 homelab 仓库把 `k8s/helm/manifests/personal-services/exam-website.yaml` 的镜像 pin 换到第 8 版，`just check` 通过后提交并 push，等 ArgoCD 同步。
+
 ### 验证
+
+- 本地 `pnpm check`、`pnpm test:e2e`、`pnpm build`；
+- 部署后检查 ArgoCD `Synced + Healthy`、Pod 1/1 Running、`https://exam.meirong.dev/api/health` 返回 200。
+
 ### 回滚
+
+换回第 7 版镜像 pin（`sha-25c27bd`）。`0008_listening_study` 新增的列与表旧版代码不读取，可直接向后兼容回滚。
+
 ### 已知遗留
+
+- 无。
 
 ---
 

@@ -122,11 +122,80 @@ test("exam: one button, plays counted when they end, kept across a reload and a 
   await expect(play).toBeEnabled();
 });
 
-test("practice: the browser's own controls, no limit", async ({ page }) => {
+test("practice: the browser's own controls, no limit, and live playback speed persists", async ({ page }) => {
   await studentLogin(page);
   await page.getByRole("link", { name: /E2E Audio Test/ }).click();
   await page.getByRole("radio", { name: /练习模式/ }).check();
   await page.getByRole("button", { name: "开始" }).click();
-  await expect(page.locator("audio[controls]:visible")).toHaveCount(1);
+  const visibleAudio = page.locator("audio[controls]:visible");
+  await expect(visibleAudio).toHaveCount(1);
   await expect(page.getByRole("button", { name: /播放录音/ })).toHaveCount(0);
+
+  // Playback speed buttons adjust playbackRate immediately and persist across reload.
+  await page.getByRole("button", { name: "1.25x" }).locator("visible=true").click();
+  expect(await visibleAudio.evaluate((el) => (el as HTMLAudioElement).playbackRate)).toBe(1.25);
+  await page.reload();
+  await expect(page.getByRole("button", { name: "1.25x" }).locator("visible=true")).toHaveAttribute("aria-pressed", "true");
+  expect(await page.locator("audio[controls]:visible").evaluate((el) => (el as HTMLAudioElement).playbackRate)).toBe(1.25);
+});
+
+test("anti-cheat: dictation & transcript are blocked during an open exam", async ({ page }) => {
+  // e2e-listener still has an open exam attempt on E2E Audio Test from the earlier tests.
+  await studentLogin(page);
+  await page.getByRole("link", { name: /E2E Audio Test/ }).click();
+  await expect(page.getByText(/当前有未交卷的考试/)).toBeVisible();
+  const paperUrl = page.url();
+  await page.goto(`${paperUrl}/dictation`);
+  await expect(page.getByText(/正在进行的考试/)).toBeVisible();
+});
+
+test("listening book shelf, speed in exam mode, dictation grading, retry wrong, and Section 3 review", async ({ page }) => {
+  await page.goto("/login");
+  await page.getByLabel("用户名").fill("e2e-dictation");
+  await page.getByLabel("密码").fill("dict-pass");
+  await page.getByRole("button", { name: "登录" }).click();
+  await expect(page.getByRole("heading", { name: "选择试卷" })).toBeVisible();
+
+  // Homepage shelf tab shows the listening book entry with label and study badge.
+  await page.getByRole("tab", { name: /听力专项/ }).click();
+  await expect(page.getByText("Part 1 · Test 1")).toBeVisible();
+  await expect(page.getByText("含精听")).toBeVisible();
+  await page.getByRole("link", { name: /E2E Audio Test/ }).click();
+
+  // Enter Section 2 dictation workspace.
+  await page.getByRole("link", { name: "进入精听听写" }).click();
+  await expect(page.getByRole("tab", { name: /精听听写/ })).toHaveAttribute("aria-selected", "true");
+
+  // Fill 1 right blank, 1 wrong blank, submit -> server grades 1/2 and shows expected spelling.
+  await page.getByLabel("Part 1 第 1 空").fill("museum");
+  await page.getByLabel("Part 1 第 2 空").fill("monday");
+  await page.getByRole("button", { name: "提交本部分听写" }).click();
+  await expect(page.getByText(/Part 1 精听得分：1 \/ 2/)).toBeVisible();
+  await expect(page.getByText("✗ Friday")).toBeVisible();
+
+  // Retry wrong blanks preserves the right blank and clears only the wrong one.
+  await page.getByRole("button", { name: "只重填错空" }).click();
+  await expect(page.getByLabel("Part 1 第 1 空")).toHaveValue("museum");
+  await expect(page.getByLabel("Part 1 第 2 空")).toHaveValue("");
+  await page.getByLabel("Part 1 第 2 空").fill("friday");
+  await page.getByRole("button", { name: "提交本部分听写" }).click();
+  await expect(page.getByText(/Part 1 精听得分：2 \/ 2（100%）/)).toBeVisible();
+
+  // Switch to Section 3 review tab: highlighted transcript + vocab self-test masking.
+  await page.getByRole("tab", { name: /原文与重点词/ }).click();
+  await expect(page.getByText("博物馆")).toBeVisible();
+  await page.getByRole("button", { name: "遮住中文" }).click();
+  await expect(page.getByText("博物馆")).toHaveCount(0);
+  await page.getByRole("button", { name: "点此查看中文" }).first().click();
+  await expect(page.getByText("博物馆")).toBeVisible();
+
+  // Exam mode also allows adjusting playback speed, and submitting shows Section 3 on the result page.
+  await page.getByRole("link", { name: /返回 E2E Audio Test/ }).click();
+  await page.getByRole("button", { name: "开始" }).click();
+  await page.getByRole("button", { name: "0.85x" }).locator("visible=true").click();
+  const examRate = await page.locator("audio").first().evaluate((el) => (el as HTMLAudioElement).playbackRate);
+  expect(examRate).toBe(0.85);
+  await page.getByRole("button", { name: "交卷" }).click();
+  await page.getByRole("button", { name: "确认交卷" }).click();
+  await expect(page.getByRole("heading", { name: "听力原文与重点词汇" })).toBeVisible();
 });

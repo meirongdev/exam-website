@@ -10,10 +10,12 @@ import { KET_LAYOUT } from "@/content/checks";
 import { documentCrops, renderCrop } from "@/content/crops";
 import { applyAttach, planAttach, type AudioInput } from "@/content/attach-audio";
 import { insertTestDocument, loadTest, setPaperStatus, type PageAsset } from "@/content/repository";
+import { applyStudyAttach } from "@/content/study";
 import { saveResponse, startAttempt, submitAttempt } from "@/attempts/service";
 import { createStudent } from "@/attempts/students";
 import { writingAiDrafts } from "@/db/schema";
 import { TestDocument, type TestDocumentInput } from "@/schema/content";
+import { StudyDocument } from "@/schema/study";
 import { assetsDir, writeAsset } from "@/storage/assets";
 
 // The seed wipes these directories, so it only runs against throwaway locations
@@ -184,8 +186,50 @@ const once: AudioInput[] = [
 const twice: AudioInput[] = [{ name: "part-2.mp3", bytes: silentMp3(1, "p2") }];
 await applyAttach(db, await planAttach(db, "e2e-audio", once, { plays: 1 }), once);
 await applyAttach(db, await planAttach(db, "e2e-audio", twice, { plays: 2 }), twice);
+await applyStudyAttach(
+  db,
+  StudyDocument.parse({
+    slug: "e2e-audio",
+    collection: "ket-listening-book",
+    order: 1,
+    label: "Part 1 · Test 1",
+    parts: [
+      {
+        part: 1,
+        scriptBlocks: [
+          {
+            label: "Question 1",
+            question: 1,
+            startSec: 0,
+            endSec: 0.8,
+            turns: [
+              {
+                speaker: "Girl",
+                gender: "f",
+                startSec: 0,
+                endSec: 0.8,
+                segments: [
+                  { kind: "text", text: "Let's visit the " },
+                  { kind: "blank", id: 1, answer: "museum" },
+                  { kind: "text", text: " on " },
+                  { kind: "blank", id: 2, answer: "Friday" },
+                  { kind: "text", text: "." },
+                ],
+              },
+            ],
+          },
+        ],
+        vocabulary: [
+          { term: "museum", translation: "博物馆" },
+          { term: "visit", translation: "参观" },
+        ],
+      },
+    ],
+  }),
+);
 await createStudent(db, { username: "e2e-listener", displayName: "小听", password: "listen-pass" });
-console.log("seeded draft listening test e2e-audio (audio linked) and student e2e-listener");
+await createStudent(db, { username: "e2e-dictation", displayName: "小精", password: "dict-pass" });
+console.log("seeded draft listening test e2e-audio (audio + study linked) and students e2e-listener, e2e-dictation");
 
 // Students for the admin results view: one has handed in an exam (3 of 5 correct, writing not marked yet),
 // the other has done nothing. A third one is only for the marking test, which changes its attempt.

@@ -1,5 +1,7 @@
+import type { DictationGradeResult, StudentStudyBlock } from "@/grading/dictation";
 import type { ItemResult } from "@/grading/grade";
 import type { ItemType, PaperKind } from "@/schema/content";
+import type { StudyBlock, StudyCollection, VocabEntry } from "@/schema/study";
 import type { StudentPaper } from "./view";
 
 /**
@@ -12,14 +14,30 @@ export type Mode = "exam" | "practice";
 
 export type PaperListing = {
   paperId: number;
+  testId: number;
   testTitle: string;
   kind: PaperKind;
   durationMin: number;
   itemCount: number;
+  studyCollection: StudyCollection | null;
+  studyOrder: number | null;
+  studyLabel: string | null;
+  studyPartCount: number;
+  dictationDoneParts: number;
   inProgressAttemptId: number | null;
   attempts: number;
   best: { score: number; max: number } | null;
   last: { score: number; max: number; submittedAt: Date } | null;
+};
+
+export type StudyPartSummary = {
+  partId: number;
+  number: number;
+  blankCount: number;
+  vocabCount: number;
+  attempts: number;
+  inProgress: boolean;
+  best: { score: number; maxScore: number } | null;
 };
 
 export type PaperOverview = {
@@ -27,7 +45,11 @@ export type PaperOverview = {
   testTitle: string;
   kind: PaperKind;
   durationMin: number;
+  studyCollection: StudyCollection | null;
+  studyLabel: string | null;
+  examInProgress: boolean;
   parts: { number: number; from: number; to: number; count: number }[];
+  studyParts: StudyPartSummary[];
   history: {
     id: number;
     mode: Mode;
@@ -76,6 +98,54 @@ export type ResultItem = {
   markMax: number | null;
 };
 
+export type ResultStudyPart = {
+  partId: number;
+  number: number;
+  audioAsset: string | null;
+  scriptBlocks: StudyBlock[];
+  vocabulary: VocabEntry[];
+};
+
+export type DictationHistoryEntry = {
+  id: number;
+  score: number;
+  maxScore: number;
+  submittedAt: Date;
+};
+
+export type DictationPartState = {
+  partId: number;
+  number: number;
+  instructions: string;
+  context: string | null;
+  audioAsset: string | null;
+  /** Stripped blocks for filling in blanks (never contains answers). */
+  dictationBlocks: StudentStudyBlock[];
+  /** Full transcript with marked key words, shown in the Section 3 review tab. */
+  reviewBlocks: StudyBlock[];
+  /** Section 3 vocabulary table (English -> Chinese). */
+  vocabulary: VocabEntry[];
+  blankCount: number;
+  /** Current draft values if an unsubmitted dictation is open, else `{}`. */
+  draftValues: Record<string, string>;
+  /** Latest submitted attempt graded result (for instant review / retry wrong), or null. */
+  latestSubmission: { attemptId: number; submittedAt: Date; result: DictationGradeResult } | null;
+  history: DictationHistoryEntry[];
+};
+
+export type DictationWorkspaceState = {
+  paperId: number;
+  testTitle: string;
+  studyLabel: string | null;
+  parts: DictationPartState[];
+};
+
+export type DictationSubmissionResult = {
+  attemptId: number;
+  submittedAt: Date;
+  result: DictationGradeResult;
+};
+
 export type AttemptResult = {
   id: number;
   paperId: number;
@@ -96,4 +166,6 @@ export type AttemptResult = {
   writing: { total: number; pending: number; score: number; max: number };
   parts: { number: number; score: number; max: number }[];
   items: ResultItem[];
+  /** Listening Section 3 transcript & vocabulary for Parts in scope (present only when attached). */
+  studyParts: ResultStudyPart[];
 };

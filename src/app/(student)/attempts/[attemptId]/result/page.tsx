@@ -10,6 +10,7 @@ import { ClearPending } from "@/features/student/ClearPending";
 import { ItemResultList, ScoreCard } from "@/features/results/AttemptResultView";
 import { t } from "@/features/student/copy";
 import { RetryButtons } from "@/features/student/RetryButtons";
+import { ResultStudySection } from "@/features/student/StudyReviewPanel";
 
 export const metadata: Metadata = { title: "成绩" };
 
@@ -45,6 +46,8 @@ async function Result({ params }: Pick<PageProps<"/attempts/[attemptId]/result">
       <RetryButtons attemptId={r.id} hasWrong={wrong > 0} />
 
       <ItemResultList items={r.items} viewer="student" />
+
+      <ResultStudySection studyParts={r.studyParts} />
     </>
   );
 }

@@ -1,12 +1,13 @@
 import { eq } from "drizzle-orm";
 import type { Db } from "@/db";
 import { responses } from "@/db/schema";
+import { loadStudyMaterialsByPartIds } from "@/content/study";
 import type { ItemRow, LoadedPaper, PartRow } from "@/content/types";
 import { scoreCounted, summarize, writingMax } from "@/grading/grade";
 import { formatItemStem, formatOptionValue, isManualItemType } from "@/schema/item-types";
 import { AttemptError } from "./errors";
 import { checkResultOf, itemsInScope, loadPaper, ownAttempt, type AttemptRow, type ResponseRow } from "./helpers";
-import type { AttemptResult, ResultItem } from "./types";
+import type { AttemptResult, ResultItem, ResultStudyPart } from "./types";
 
 /** Builds graded attempt results from frozen response snapshots. */
 
@@ -64,6 +65,28 @@ export async function buildAttemptResult(
   });
   const partNumbers = [...new Set(items.map((i) => i.part))];
   const summary = summarize(items.map((i) => ({ status: i.status, score: i.score, max: i.max, graded: i.graded })));
+
+  let studyParts: ResultStudyPart[] = [];
+  if (paper.kind === "listening" && partNumbers.length > 0) {
+    const scopeParts = paper.parts.filter((p) => partNumbers.includes(p.number));
+    const studyMap = await loadStudyMaterialsByPartIds(
+      db,
+      scopeParts.map((p) => p.id),
+    );
+    studyParts = scopeParts
+      .filter((p) => studyMap.has(p.id))
+      .map((p) => {
+        const m = studyMap.get(p.id)!;
+        return {
+          partId: p.id,
+          number: p.number,
+          audioAsset: p.audioAsset,
+          scriptBlocks: m.scriptBlocks,
+          vocabulary: m.vocabulary,
+        };
+      });
+  }
+
   return {
     id: a.id,
     paperId: a.paperId,
@@ -83,5 +106,6 @@ export async function buildAttemptResult(
       return { number: n, score: its.reduce((s, i) => s + i.score, 0), max: its.reduce((s, i) => s + i.max, 0) };
     }),
     items,
+    studyParts,
   };
 }

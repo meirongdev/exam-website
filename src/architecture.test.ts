@@ -35,8 +35,8 @@ const SERVER_ONLY_MODULES = [
   /^@\/auth\//,
   /^@\/storage\//,
   /^@\/lib\/(action|logger|metrics|request-id)$/,
-  /^@\/content\/repository$/,
-  /^@\/attempts\/(service|listing|session|results|helpers|admin-results|grade-writing|students|paper-cache)$/,
+  /^@\/content\/(repository|study)$/,
+  /^@\/attempts\/(service|listing|session|results|helpers|admin-results|grade-writing|students|paper-cache|dictation)$/,
   /^@\/ai-marking\/(queue|worker|runtime|request|config)$/,
 ];
 

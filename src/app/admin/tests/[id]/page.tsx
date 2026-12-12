@@ -5,10 +5,13 @@ import { Suspense } from "react";
 import { requireAdmin } from "@/auth/admin";
 import { publishBlockers } from "@/content/checks";
 import { loadTest, type PartRow, type TestRow } from "@/content/repository";
+import { loadStudyMaterialsForPaper, type PartStudyRow } from "@/content/study";
 import { getDb } from "@/db";
 import { parsePgId } from "@/lib/params";
+import { AdminAudioPlayer } from "@/components/AdminAudioPlayer";
 import { AssetImage, assetUrl } from "@/components/AssetImage";
 import { ExamMarkdown } from "@/components/ExamMarkdown";
+import { countStudyBlanks } from "@/schema/study";
 import { PageHelp } from "@/features/admin/help/PageHelp";
 import { ItemEditor } from "@/features/admin/ItemEditor";
 import { PartEditor } from "@/features/admin/PartEditor";
@@ -62,7 +65,7 @@ function Stimulus({ part }: { part: PartRow }) {
   );
 }
 
-function PartSection({ test, part, locked }: { test: TestRow; part: PartRow; locked: boolean }) {
+function PartSection({ test, part, locked, study }: { test: TestRow; part: PartRow; locked: boolean; study?: PartStudyRow }) {
   const pages = test.pages.filter((p) => part.sourcePages.includes(p.page));
   return (
     <section id={`part-${part.id}`} className="grid gap-6 border-t border-slate-200 pt-6 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
@@ -88,11 +91,53 @@ function PartSection({ test, part, locked }: { test: TestRow; part: PartRow; loc
                 <p className="text-sm text-slate-600">
                   听力录音 · 考试模式可播 {part.audioPlays} 次 · <code className="text-xs">{part.audioAsset.split("/").pop()}</code>
                 </p>
-                <audio controls preload="none" src={assetUrl(part.audioAsset)} className="w-full max-w-md" />
+                <AdminAudioPlayer src={assetUrl(part.audioAsset)} />
               </div>
             ) : (
               <p className="mt-1 text-sm text-red-700">未关联音频（听力发布前需要）</p>
             ))}
+          {study && (
+            <details className="mt-2 rounded-lg border border-slate-200 bg-white text-sm">
+              <summary className="cursor-pointer px-3 py-2 font-medium text-slate-700 hover:bg-slate-50">
+                精听资料 · {countStudyBlanks(study.scriptBlocks)} 个听写空 · {study.vocabulary.length} 个重点词
+              </summary>
+              <div className="flex flex-col gap-3 border-t border-slate-200 p-3">
+                <div className="flex flex-col gap-2 text-xs leading-6 text-slate-800">
+                  {study.scriptBlocks.map((b, bi) => (
+                    <div key={bi} className="flex flex-col gap-1">
+                      {b.label && <p className="font-semibold text-slate-900">{b.label}</p>}
+                      {b.turns.map((turn, ti) => (
+                        <p key={ti}>
+                          <strong className="mr-1">{turn.speaker}:</strong>
+                          {turn.segments.map((seg, si) =>
+                            seg.kind === "text" ? (
+                              <span key={si}>{seg.text}</span>
+                            ) : (
+                              <mark key={si} className="mx-0.5 rounded bg-amber-100 px-1 underline">
+                                {seg.answer}
+                              </mark>
+                            ),
+                          )}
+                        </p>
+                      ))}
+                    </div>
+                  ))}
+                </div>
+                {study.vocabulary.length > 0 && (
+                  <div className="border-t border-slate-100 pt-2">
+                    <p className="mb-1 text-xs font-semibold text-slate-700">重点词汇</p>
+                    <ul className="grid gap-1 text-xs sm:grid-cols-2">
+                      {study.vocabulary.map((v, i) => (
+                        <li key={i} className="text-slate-700">
+                          <span className="font-medium text-slate-900">{v.term}</span> — {v.translation}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </div>
+            </details>
+          )}
         </header>
         <Stimulus part={part} />
         <PartEditor part={part} locked={locked} />
@@ -110,12 +155,14 @@ async function Editor({ params, searchParams }: Pick<PageProps<"/admin/tests/[id
   const testId = parsePgId(id);
   if (testId == null) notFound();
   const sp = await searchParams;
-  const test = await loadTest(await getDb(), testId);
+  const db = await getDb();
+  const test = await loadTest(db, testId);
   if (!test) notFound();
 
   const kind: PaperKind = sp.paper === "listening" ? "listening" : "reading_writing";
   const paper = test.papers.find((p) => p.kind === kind) ?? test.papers[0];
   const locked = paper.status === "published";
+  const studyMap = paper.kind === "listening" ? await loadStudyMaterialsForPaper(db, paper.id) : new Map<number, PartStudyRow>();
 
   const itemIdOf = (part?: number, number?: number) =>
     paper.parts.find((p) => p.number === part)?.items.find((i) => i.number === number)?.id ?? null;
@@ -169,7 +216,7 @@ async function Editor({ params, searchParams }: Pick<PageProps<"/admin/tests/[id
       </div>
       <div className="flex flex-col gap-8 pt-6">
         {paper.parts.map((part) => (
-          <PartSection key={part.id} test={test} part={part} locked={locked} />
+          <PartSection key={part.id} test={test} part={part} locked={locked} study={studyMap.get(part.id)} />
         ))}
       </div>
     </>

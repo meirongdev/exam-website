@@ -14,6 +14,7 @@
     "apply-key": "tsx scripts/apply-key.ts",
     "sync-keys": "tsx scripts/sync-keys.ts",
     "attach-audio": "tsx scripts/attach-audio.ts",
+    "attach-study": "tsx scripts/attach-study.ts",
     "listening": "tsx scripts/listening.ts",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "tsx scripts/migrate.ts",

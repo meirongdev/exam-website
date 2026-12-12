@@ -150,6 +150,7 @@ pnpm ingest --pdf materials/<slug>/source/test.pdf --document materials/<slug>/t
 pnpm apply-key --document materials/<slug>/test.json --key materials/<slug>/source/key.pdf   # 用答案键 PDF 填答案（answer_key；与 AI 建议不一致的题会被标记复核）；--sheet key.json 不调用模型
 pnpm listening <audition|extract|check|plan|synth|build|qa|all|archive|status> [--slug a,b | --all] [--part N] [--force] [--dry-run] [--apply]   # 做听力音频、字幕，并归档到对象存储（工作站上，需要 ffmpeg 和自托管的 LLM/TTS/ASR 环境变量，说明在 scripts/listening.ts 顶部；extract 和 check 之间要人工核对 script.json；status 看每套做到哪一步、还缺哪些 key.pdf；archive 默认干跑）
 pnpm attach-audio --slug <slug> [--dir <含 part-N.mp3 的目录>] [--plays 1] [--apply] [--delete-replaced]   # 把做好的听力音频存进对象存储并更新 Part 的链接（默认干跑；目标只能是 homelab；已发布的卷不能换，停掉 pnpm dev 后运行）
+pnpm attach-study --slug <slug> [--file materials/<slug>/study.json] [--apply]   # 把听力的精听听写与重点词汇表（study.json）关联到听力卷并设置集合标签（默认干跑；目标只能是 homelab；已发布试卷可安全增量挂载）
 pnpm sync-keys [--write] [--publish] [slug…]   # 把 test.json 里来自答案键的答案写进已导入的试卷（不重导）；--publish 发布没有阻塞项的试卷；停掉 pnpm dev 后运行
 pnpm db:generate   # 修改 src/db/schema.ts 后生成迁移
 pnpm db:migrate    # 对 DATABASE_URL 执行迁移（生产：部署前由运维从工作站执行，Pod 和镜像都不建表；带 advisory lock）

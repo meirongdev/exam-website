@@ -1,6 +1,6 @@
 import { asc, eq, sql } from "drizzle-orm";
 import type { Db } from "@/db";
-import { items, papers, parts, tests } from "@/db/schema";
+import { items, papers, parts, partStudyMaterials, tests } from "@/db/schema";
 import { contentCaches, type PaperContent, type PublishedPaperSummary } from "@/content/cache";
 import { loadSinglePaper } from "@/content/repository";
 import { AttemptError } from "./errors";
@@ -48,12 +48,17 @@ export function getPublishedPaperSummaries(db: Db): Promise<readonly PublishedPa
         durationMin: papers.durationMin,
         testId: tests.id,
         testTitle: tests.title,
-        itemCount: sql<number>`count(${items.id})::int`,
+        itemCount: sql<number>`count(distinct ${items.id})::int`,
+        studyCollection: tests.studyCollection,
+        studyOrder: tests.studyOrder,
+        studyLabel: tests.studyLabel,
+        studyPartCount: sql<number>`count(distinct ${partStudyMaterials.partId})::int`,
       })
       .from(papers)
       .innerJoin(tests, eq(papers.testId, tests.id))
       .leftJoin(parts, eq(parts.paperId, papers.id))
       .leftJoin(items, eq(items.partId, parts.id))
+      .leftJoin(partStudyMaterials, eq(partStudyMaterials.partId, parts.id))
       .where(eq(papers.status, "published"))
       .groupBy(papers.id, tests.id)
       .orderBy(asc(tests.id), asc(papers.id));

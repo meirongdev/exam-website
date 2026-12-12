@@ -3,7 +3,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { StudentPart } from "@/attempts/view";
 import { assetUrl } from "@/components/AssetImage";
+import { AudioSpeedBar } from "@/components/AudioSpeedBar";
 import { readPlaysUsed, recordPlayFinished } from "./audio-plays";
+import { applyPlaybackRate, DEFAULT_PLAYBACK_RATE, readPlaybackRate, writePlaybackRate, type PlaybackRate } from "./audio-rate";
 import { t } from "./copy";
 import { browserStorage } from "./pending";
 
@@ -16,16 +18,49 @@ type Status = "idle" | "starting" | "playing" | "error";
  * recording pauses any other.
  *
  * Exam: one button, no progress bar, no pause; `plays` plays per Part, and a play counts when
- * the recording ends. Practice: the browser's own controls, unlimited.
+ * the recording ends. Practice: the browser's own controls + ±5s seek, unlimited. Both modes allow
+ * live playback-rate adjustment (`AudioSpeedBar`, persisted in localStorage).
  */
 export function ListeningAudio({ parts, currentId, attemptId, mode }: { parts: StudentPart[]; currentId: number; attemptId: number; mode: "exam" | "practice" }) {
   const elements = useRef(new Map<number, HTMLAudioElement>());
-  const register = useCallback((partId: number) => (el: HTMLAudioElement | null) => {
-    if (el) elements.current.set(partId, el);
-    else elements.current.delete(partId);
+  const [rate, setRate] = useState<PlaybackRate>(DEFAULT_PLAYBACK_RATE);
+
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- localStorage is only available after mount
+    setRate(readPlaybackRate(browserStorage()));
   }, []);
+
+  useEffect(() => {
+    for (const el of elements.current.values()) applyPlaybackRate(el, rate);
+  }, [rate]);
+
+  const changeRate = useCallback((next: PlaybackRate) => {
+    setRate(next);
+    writePlaybackRate(browserStorage(), next);
+    for (const el of elements.current.values()) applyPlaybackRate(el, next);
+  }, []);
+
+  const register = useCallback(
+    (partId: number) => (el: HTMLAudioElement | null) => {
+      if (el) {
+        elements.current.set(partId, el);
+        applyPlaybackRate(el, rate);
+      } else {
+        elements.current.delete(partId);
+      }
+    },
+    [rate],
+  );
+
   const pauseOthers = useCallback((partId: number) => {
     for (const [id, el] of elements.current) if (id !== partId && !el.paused) el.pause();
+  }, []);
+
+  const seekDelta = useCallback((partId: number, seconds: number) => {
+    const el = elements.current.get(partId);
+    if (!el) return;
+    const max = Number.isFinite(el.duration) ? el.duration : Infinity;
+    el.currentTime = Math.min(max, Math.max(0, el.currentTime + seconds));
   }, []);
 
   const current = parts.find((p) => p.id === currentId);
@@ -36,9 +71,33 @@ export function ListeningAudio({ parts, currentId, attemptId, mode }: { parts: S
         .map((p) => (
           <div key={p.id} hidden={p.id !== currentId}>
             {mode === "exam" ? (
-              <ExamAudio src={assetUrl(p.audioAsset!)} partId={p.id} attemptId={attemptId} plays={p.audioPlays} visible={p.id === currentId} audioRef={register(p.id)} onStart={() => pauseOthers(p.id)} />
+              <ExamAudio
+                src={assetUrl(p.audioAsset!)}
+                partId={p.id}
+                attemptId={attemptId}
+                plays={p.audioPlays}
+                visible={p.id === currentId}
+                rate={rate}
+                onRateChange={changeRate}
+                audioRef={register(p.id)}
+                onStart={() => pauseOthers(p.id)}
+              />
             ) : (
-              <audio ref={register(p.id)} controls preload={p.id === currentId ? "auto" : "none"} src={assetUrl(p.audioAsset!)} onPlay={() => pauseOthers(p.id)} className="w-full" />
+              <div className="flex flex-col gap-2 rounded-lg border border-slate-200 bg-white p-3">
+                <audio
+                  ref={register(p.id)}
+                  controls
+                  preload={p.id === currentId ? "auto" : "none"}
+                  src={assetUrl(p.audioAsset!)}
+                  onLoadedMetadata={(e) => applyPlaybackRate(e.currentTarget, rate)}
+                  onPlay={(e) => {
+                    applyPlaybackRate(e.currentTarget, rate);
+                    pauseOthers(p.id);
+                  }}
+                  className="w-full"
+                />
+                <AudioSpeedBar rate={rate} onChange={changeRate} onSeekDelta={(d) => seekDelta(p.id, d)} />
+              </div>
             )}
           </div>
         ))}
@@ -53,6 +112,8 @@ function ExamAudio({
   attemptId,
   plays,
   visible,
+  rate,
+  onRateChange,
   audioRef,
   onStart,
 }: {
@@ -61,6 +122,8 @@ function ExamAudio({
   attemptId: number;
   plays: number;
   visible: boolean;
+  rate: PlaybackRate;
+  onRateChange: (rate: PlaybackRate) => void;
   audioRef: (el: HTMLAudioElement | null) => void;
   onStart: () => void;
 }) {
@@ -82,15 +145,19 @@ function ExamAudio({
     onStart();
     setStatus("starting");
     audio.currentTime = 0;
+    applyPlaybackRate(audio, rate);
     // play() rejects when the browser refuses or the file cannot load. Nothing has been used up then.
     audio.play().then(
-      () => setStatus("playing"),
+      () => {
+        applyPlaybackRate(audio, rate);
+        setStatus("playing");
+      },
       () => setStatus("error"),
     );
   };
 
   return (
-    <div className="flex flex-col gap-1 rounded-lg border border-slate-200 bg-white p-3">
+    <div className="flex flex-col gap-2 rounded-lg border border-slate-200 bg-white p-3">
       <audio
         ref={(node) => {
           el.current = node;
@@ -98,6 +165,7 @@ function ExamAudio({
         }}
         src={src}
         preload={visible ? "auto" : "none"}
+        onLoadedMetadata={(e) => applyPlaybackRate(e.currentTarget, rate)}
         onEnded={() => {
           setUsed(recordPlayFinished(browserStorage(), attemptId, partId));
           setStatus("idle");
@@ -108,7 +176,7 @@ function ExamAudio({
         }}
         onError={() => setStatus("error")}
       />
-      <div className="flex items-center gap-3">
+      <div className="flex flex-wrap items-center gap-3">
         <button
           type="button"
           disabled={status === "starting" || status === "playing" || left <= 0}
@@ -117,6 +185,7 @@ function ExamAudio({
         >
           ▶ {left <= 0 ? t.audioDone : status === "playing" || status === "starting" ? t.audioPlaying : t.playAudio(left)}
         </button>
+        <AudioSpeedBar rate={rate} onChange={onRateChange} />
       </div>
       {status === "error" && (
         <p role="alert" className="text-sm text-red-700">
