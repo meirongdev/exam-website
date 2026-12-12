@@ -32,9 +32,26 @@
 
 ## 待发布
 
-状态：待发布（第 8 版）。
+状态：暂无待发布变更。
 
 ### 变更
+### 数据库迁移
+### 部署步骤（按顺序）
+### 验证
+### 回滚
+### 已知遗留
+
+---
+
+## 已发布
+
+### 第 8 版 · `sha-2322d2e` · 2026-12-12
+
+- 镜像：`ghcr.io/meirongdev/exam-website:sha-2322d2e416c06041e0b8e01a0b9d81ff5b428e3a@sha256:f96c0f41e15fe0c04a22405b9ec617aafc3f20af8d72fbd92f9accca3d54c4f9`
+- homelab 提交：`d27286e5`（2026-12-12 23:07:07 +0800，换镜像 pin；清单只改了这一行）　应用提交：`25c27bd..2322d2e`
+- **现在线上跑的就是这一版。**
+
+#### 变更
 
 - **全站听力播放倍速与快进/快退**：所有听力播放器（学生考试模式、练习模式、精听听写、交卷原文复盘、后台审核试听）新增显式 `0.75x / 0.85x / 1x / 1.15x / 1.25x / 1.5x` 语速调节（浏览器端 `playbackRate` + 保持原音调，兼容 iOS Safari，偏好记住在 `localStorage`）；非考试模式额外提供 `-5秒` / `+5秒` 快捷跳转。
 - **听力精听听写与原文重点词汇（Section 2 & 3）**：
@@ -45,38 +62,33 @@
   - 学生首页 `/` 新增分类标签（「全部 / 完整套题 / 听力专项 · 满分一本通」）与科目筛选（「Reading & Writing / Listening」），展示精听完成进度。
 - 管理员使用说明（`src/features/admin/help/content.ts`）同步更新。
 
-### 数据库迁移
+#### 数据库迁移
 
-`0008_listening_study`：向后兼容的纯增量迁移——`tests` 新增 `study_collection` / `study_order` / `study_label` 三列（可空），新增 `part_study_materials` 与 `dictation_attempts` 两张表及索引 `dictation_attempts_student_part`。**先于换镜像对线上 `exam` 库执行 `pnpm db:migrate`**。
+`0008_listening_study`：向后兼容的纯增量迁移——`tests` 新增 `study_collection` / `study_order` / `study_label` 三列（可空），新增 `part_study_materials` 与 `dictation_attempts` 两张表及索引 `dictation_attempts_student_part`。已先于换镜像对线上 `exam` 库执行 `pnpm db:migrate`。
 
-### 部署步骤（按顺序）
+#### 部署步骤（实际做的）
 
-1. 推送 `main`，确认 GitHub Actions `ci` 与 `image`（多架构 index + `SMOKE OK`）全部通过并取得 `sha-<commit>@sha256:<index digest>`。
-2. **[集群 · 数据]** 用 Vault 动态凭据 `database/creds/exam` 经 `kubectl --context k3s-homelab -n databases port-forward svc/apps-pg 15432:5432` 执行 `pnpm db:migrate`（迁移至 `0008_listening_study`），回读表与列存在后按 `lease_id` 吊销临时租约。
-3. **[集群]** 在 homelab 仓库把 `k8s/helm/manifests/personal-services/exam-website.yaml` 的镜像 pin 换到第 8 版，`just check` 通过后提交并 push，等 ArgoCD 同步。
+1. 推送 `main`（`25c27bd..2322d2e`），本地 `pnpm check`（gitleaks、eslint、typecheck、57 个测试文件 / 705 个单元测试、`drizzle-kit check`）和 `pnpm test:e2e`（24/24 Playwright 用例）全部通过；GitHub Actions `ci`（`48988852155`）与 `image`（`48988852109`，`linux/amd64` + `linux/arm64` 原生构建 + 双架构 `Smoke test`）全部通过；从 GHCR 拉取 OCI image index 确认含 `linux/arm64` 与 `linux/amd64` 且 `Docker-Content-Digest` 与 pin 一致。
+2. **[集群 · 数据]** 用 Vault 动态凭据 `database/creds/exam`（临时角色 `v-exam-rvFOUoR7-1797087699`）经 `kubectl --context k3s-homelab -n databases port-forward svc/apps-pg 15432:5432` 执行 `pnpm db:migrate`：回读确认迁移共 9 条，表 `dictation_attempts` / `part_study_materials` 与 `tests` 三列已存在，随后按 `lease_id` 吊销临时租约并确认 `vault lease lookup` 返回 `invalid lease`，`/api/health` 保持 200。
+3. **[集群]** homelab 提交 `d27286e5`：只改 `k8s/helm/manifests/personal-services/exam-website.yaml` 的镜像 pin，`just check` 通过后 push；ArgoCD 自动同步并完成滚动更新。
 
-### 验证
+#### 验证
 
-- 本地 `pnpm check`、`pnpm test:e2e`、`pnpm build`；
-- 部署后检查 ArgoCD `Synced + Healthy`、Pod 1/1 Running、`https://exam.meirong.dev/api/health` 返回 200。
+- 已验证：ArgoCD `personal-services` 与 `gateway` 均为 `Synced + Healthy`；Pod `exam-website-56d87b598d-v6zgz` 处于 `1/1 Running`（0 restarts），日志确认 Next.js 16.5.0 就绪且 AI 预批 worker 启动；`https://exam.meirong.dev/api/health` 返回 200，`/` 返回 307，`/login` 返回 200。
+- 注：本地 macOS 沙箱环境下 `pnpm build` 触发 Turbopack loopback `EPERM`，生产独立镜像构建由 GitHub Actions `image` workflow（`48988852109`）在 amd64 / arm64 Linux 上完成并通过 `scripts/smoke-image.sh`。
 
-### 回滚
+#### 回滚
 
 换回第 7 版镜像 pin（`sha-25c27bd`）。`0008_listening_study` 新增的列与表旧版代码不读取，可直接向后兼容回滚。
 
-### 已知遗留
+#### 已知遗留
 
 - 无。
-
----
-
-## 已发布
 
 ### 第 7 版 · `sha-25c27bd` · 2026-12-10
 
 - 镜像：`ghcr.io/meirongdev/exam-website:sha-25c27bd8a2f6b633045a2b04b2000fa9dadcba90@sha256:ee95c89c7408379d56497e2f5461fbf10e73316b40f99e7da5e8082a91c5cf95`
 - homelab 提交：`d5795e5a`（2026-12-10 11:24:35 +0800，换镜像 pin；清单只改了这一行）　应用提交：`c5880e5..25c27bd`
-- **现在线上跑的就是这一版。**
 
 #### 变更
 
